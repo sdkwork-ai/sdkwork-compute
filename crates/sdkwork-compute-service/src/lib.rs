@@ -18,6 +18,6 @@ pub use runtime_provider::{
     validate_runtime_operation_observation, RuntimeEndpoint, RuntimeInstanceSpec,
     RuntimeObservedState, RuntimeOperation, RuntimeOperationContext, RuntimeOperationKind,
     RuntimeOperationObservation, RuntimeOperationOutcome, RuntimeOperationProvider,
-    RuntimeOperationRequest, RuntimeProviderError, MAX_RUNTIME_IDENTIFIER_LENGTH,
+    RuntimeOperationRequest, RuntimeProviderError,
 };
 pub use service::ComputeService;

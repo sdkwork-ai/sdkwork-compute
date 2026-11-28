@@ -154,9 +154,6 @@ pub struct RuntimeOperationObservation {
     pub metrics: Value,
 }
 
-/// Maximum length for opaque runtime identifiers crossing the Compute port.
-pub const MAX_RUNTIME_IDENTIFIER_LENGTH: usize = 128;
-
 /// Validates that a provider observation is correlated to its Compute request.
 ///
 /// This check only validates the execution-port response. It does not persist
@@ -207,7 +204,7 @@ pub fn validate_runtime_operation_observation(
 }
 
 fn valid_runtime_identifier(value: &str) -> bool {
-    !value.is_empty() && value.len() <= MAX_RUNTIME_IDENTIFIER_LENGTH
+    !value.is_empty()
 }
 
 /// Sanitized provider failures. Errors intentionally contain no free-form
@@ -357,20 +354,20 @@ mod tests {
     }
 
     #[test]
-    fn rejects_identifier_over_limit() {
-        let mut response = observation();
-        response.instance_id = "x".repeat(MAX_RUNTIME_IDENTIFIER_LENGTH + 1);
+    fn rejects_empty_request_operation_id() {
+        let mut operation_request = request();
+        operation_request.context.operation_id.clear();
 
         assert_eq!(
-            validate_runtime_operation_observation(&request(), &response),
+            validate_runtime_operation_observation(&operation_request, &observation()),
             Err(RuntimeProviderError::InvalidResponse)
         );
     }
 
     #[test]
-    fn rejects_empty_identifier() {
+    fn rejects_empty_provider_instance_id() {
         let mut response = observation();
-        response.instance_id.clear();
+        response.provider_instance_id = Some(String::new());
 
         assert_eq!(
             validate_runtime_operation_observation(&request(), &response),
