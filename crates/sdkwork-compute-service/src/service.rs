@@ -85,11 +85,20 @@ impl ComputeService {
             .list_expired_allocations(tenant_id, as_of, limit)
             .await?;
         let mut reconciled = 0;
-        for mut allocation in expired {
-            allocation.allocation_state = "expired".to_string();
-            allocation.version += 1;
-            self.repo.upsert_allocation(allocation).await?;
-            reconciled += 1;
+        for allocation in expired {
+            if self
+                .repo
+                .compare_and_set_allocation_state(
+                    &allocation.tenant_id,
+                    &allocation.allocation_id,
+                    allocation.version,
+                    "expired",
+                    as_of,
+                )
+                .await?
+            {
+                reconciled += 1;
+            }
         }
         Ok(reconciled)
     }
@@ -202,5 +211,48 @@ mod tests {
             .await
             .expect("repeat reconciliation succeeds");
         assert_eq!(reconciled_again, 0);
+    }
+
+    #[tokio::test]
+    async fn expired_allocation_compare_and_set_does_not_overwrite_a_renewed_lease() {
+        let repo = Arc::new(InMemoryComputeRepository::new());
+        let service = ComputeService::new(Arc::clone(&repo) as Arc<dyn ComputeRepository>);
+        let mut allocation = make_allocation("10", "alloc.renewed", "2026-10-03T00:00:00Z");
+        allocation.version = 4;
+        repo.upsert_allocation(allocation.clone())
+            .await
+            .expect("allocation insert succeeds");
+
+        repo.compare_and_set_allocation_state(
+            "10",
+            "alloc.renewed",
+            4,
+            "active",
+            "2026-10-03T12:00:00Z",
+        )
+        .await
+        .expect("lease renewal succeeds");
+        let mut renewed = repo
+            .get_allocation("10", "alloc.renewed")
+            .await
+            .expect("allocation lookup succeeds")
+            .expect("allocation exists");
+        renewed.lease_expires_at = Some("2026-10-05T00:00:00Z".to_owned());
+        repo.upsert_allocation(renewed)
+            .await
+            .expect("renewed lease persists");
+
+        let reconciled = service
+            .reconcile_expired_allocations("10", "2026-10-04T00:00:00Z", 10)
+            .await
+            .expect("reconciliation succeeds");
+        assert_eq!(reconciled, 0);
+        let stored = service
+            .get_allocation("10", "alloc.renewed")
+            .await
+            .expect("allocation lookup succeeds")
+            .expect("allocation exists");
+        assert_eq!(stored.allocation_state, "active");
+        assert_eq!(stored.version, 5);
     }
 }

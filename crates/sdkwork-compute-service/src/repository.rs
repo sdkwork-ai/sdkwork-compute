@@ -58,6 +58,14 @@ pub trait ComputeRepository: Send + Sync {
         tenant_id: &str,
         allocation_id: &str,
     ) -> Result<Option<ComputeAllocation>, ComputeRepositoryError>;
+    async fn compare_and_set_allocation_state(
+        &self,
+        tenant_id: &str,
+        allocation_id: &str,
+        expected_version: i64,
+        new_state: &str,
+        updated_at: &str,
+    ) -> Result<bool, ComputeRepositoryError>;
     async fn list_expired_allocations(
         &self,
         tenant_id: &str,
@@ -203,6 +211,29 @@ impl ComputeRepository for InMemoryComputeRepository {
         Ok(Self::read_guard(&self.allocations)
             .get(&(tenant_id.to_string(), allocation_id.to_string()))
             .cloned())
+    }
+
+    async fn compare_and_set_allocation_state(
+        &self,
+        tenant_id: &str,
+        allocation_id: &str,
+        expected_version: i64,
+        new_state: &str,
+        updated_at: &str,
+    ) -> Result<bool, ComputeRepositoryError> {
+        let mut allocations = Self::write_guard(&self.allocations);
+        let Some(allocation) =
+            allocations.get_mut(&(tenant_id.to_owned(), allocation_id.to_owned()))
+        else {
+            return Ok(false);
+        };
+        if allocation.version != expected_version {
+            return Ok(false);
+        }
+        allocation.allocation_state = new_state.to_owned();
+        allocation.version += 1;
+        allocation.updated_at = updated_at.to_owned();
+        Ok(true)
     }
 
     async fn list_expired_allocations(

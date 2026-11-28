@@ -231,12 +231,26 @@ impl ComputeRepository for PgComputeRepository {
         &self,
         instance: ComputeInstance,
     ) -> Result<(), ComputeRepositoryError> {
-        instance::update_instance_state(
+        let endpoints = serde_json::Value::Array(instance.endpoints);
+        instance::upsert_instance(
             &self.pool,
             &instance.tenant_id,
             &instance.instance_id,
-            &instance.state,
+            &instance.owned_by,
+            &instance.purpose,
+            instance.offering_id.as_deref(),
             instance.node_id.as_deref(),
+            instance.vcpu,
+            instance.memory_mb,
+            instance.disk_mb,
+            &instance.assurance_level,
+            &instance.state,
+            instance.expires_at.as_deref(),
+            instance.renewed_until.as_deref(),
+            &endpoints,
+            &instance.metrics,
+            instance.workspace_ref.as_deref(),
+            instance.last_failure.as_deref(),
         )
         .await
         .map_err(|error| ComputeRepositoryError::operation_failed("upsert_instance", error))?;
@@ -259,7 +273,7 @@ impl ComputeRepository for PgComputeRepository {
         &self,
         allocation: ComputeAllocation,
     ) -> Result<(), ComputeRepositoryError> {
-        allocation::insert_allocation(
+        allocation::upsert_allocation(
             &self.pool,
             &allocation.tenant_id,
             &allocation.allocation_id,
@@ -269,8 +283,11 @@ impl ComputeRepository for PgComputeRepository {
             allocation.node_id.as_deref(),
             allocation.requested_target.as_deref(),
             &allocation.effective_target,
+            &allocation.allocation_state,
             allocation.lease_owner.as_deref(),
             allocation.lease_expires_at.as_deref(),
+            allocation.fencing_generation,
+            allocation.is_current,
         )
         .await
         .map_err(|error| ComputeRepositoryError::operation_failed("upsert_allocation", error))?;
@@ -287,6 +304,27 @@ impl ComputeRepository for PgComputeRepository {
             .map_err(|error| ComputeRepositoryError::operation_failed("get_allocation", error))?
             .map(row_to_allocation)
             .transpose()
+    }
+
+    async fn compare_and_set_allocation_state(
+        &self,
+        tenant_id: &str,
+        allocation_id: &str,
+        expected_version: i64,
+        new_state: &str,
+        _updated_at: &str,
+    ) -> Result<bool, ComputeRepositoryError> {
+        allocation::transition_allocation_state(
+            &self.pool,
+            tenant_id,
+            allocation_id,
+            new_state,
+            expected_version,
+        )
+        .await
+        .map_err(|error| {
+            ComputeRepositoryError::operation_failed("compare_and_set_allocation_state", error)
+        })
     }
 
     async fn list_expired_allocations(

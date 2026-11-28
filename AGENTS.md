@@ -49,5 +49,8 @@ pnpm db:plan
   those controls and framework-resolved request context are implemented.
 - Consumers must not duplicate node/instance state; they persist
   allocation/instance references only.
-- Phase status: database domain scaffolded; service/API/worker crates are
-  the next increments (ADR roadmap phases 1-2).
+- Phase status: node/offering/instance/allocation domain and PostgreSQL
+  idempotent upsert/reconciliation paths are implemented. Durable lifecycle
+  task persistence, scheduler reservation, fencing/CAS task commits, worker
+  composition, and authenticated public lifecycle routes remain the next
+  increments (ADR roadmap phases 1-2).
