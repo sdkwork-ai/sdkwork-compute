@@ -10,7 +10,7 @@ use std::sync::Arc;
 use sdkwork_compute_service::model::{
     ComputeAllocation, ComputeInstance, ComputeNode, ComputeOffering,
 };
-use sdkwork_compute_service::ComputeRepository;
+use sdkwork_compute_service::{ComputeRepository, ComputeRepositoryError};
 
 use crate::allocation;
 use crate::instance;
@@ -28,19 +28,21 @@ impl PgComputeRepository {
     }
 }
 
-fn capabilities_to_vec(value: &serde_json::Value) -> Vec<String> {
-    serde_json::from_value::<Vec<String>>(value.clone()).unwrap_or_default()
+fn capabilities_to_vec(value: &serde_json::Value) -> Result<Vec<String>, ComputeRepositoryError> {
+    serde_json::from_value::<Vec<String>>(value.clone())
+        .map_err(ComputeRepositoryError::invalid_stored_data)
 }
 
-fn row_to_node(row: node::ComputeNodeRow) -> ComputeNode {
-    ComputeNode {
+fn row_to_node(row: node::ComputeNodeRow) -> Result<ComputeNode, ComputeRepositoryError> {
+    let assurance_capabilities = capabilities_to_vec(&row.assurance_capabilities)?;
+    Ok(ComputeNode {
         tenant_id: row.tenant_id,
         node_id: row.node_id,
         display_name: row.display_name,
         node_kind: row.node_kind,
         dispatch_endpoint: row.dispatch_endpoint,
         region: row.region,
-        assurance_capabilities: capabilities_to_vec(&row.assurance_capabilities),
+        assurance_capabilities,
         capacity_vcpu: row.capacity_vcpu,
         capacity_memory_mb: row.capacity_memory_mb,
         capacity_disk_mb: row.capacity_disk_mb,
@@ -53,11 +55,15 @@ fn row_to_node(row: node::ComputeNodeRow) -> ComputeNode {
         created_at: row.created_at,
         updated_at: row.updated_at,
         deleted_at: row.deleted_at,
-    }
+    })
 }
 
-fn row_to_instance(row: instance::ComputeInstanceRow) -> ComputeInstance {
-    ComputeInstance {
+fn row_to_instance(
+    row: instance::ComputeInstanceRow,
+) -> Result<ComputeInstance, ComputeRepositoryError> {
+    let endpoints = serde_json::from_value::<Vec<serde_json::Value>>(row.endpoints.clone())
+        .map_err(ComputeRepositoryError::invalid_stored_data)?;
+    Ok(ComputeInstance {
         tenant_id: row.tenant_id,
         instance_id: row.instance_id,
         owned_by: row.owned_by,
@@ -71,8 +77,7 @@ fn row_to_instance(row: instance::ComputeInstanceRow) -> ComputeInstance {
         state: row.state,
         expires_at: row.expires_at,
         renewed_until: row.renewed_until,
-        endpoints: serde_json::from_value::<Vec<serde_json::Value>>(row.endpoints.clone())
-            .unwrap_or_default(),
+        endpoints,
         metrics: row.metrics,
         workspace_ref: row.workspace_ref,
         last_failure: row.last_failure,
@@ -80,11 +85,19 @@ fn row_to_instance(row: instance::ComputeInstanceRow) -> ComputeInstance {
         created_at: row.created_at,
         updated_at: row.updated_at,
         deleted_at: row.deleted_at,
-    }
+    })
 }
 
-fn row_to_allocation(row: allocation::ComputeAllocationRow) -> ComputeAllocation {
-    ComputeAllocation {
+fn row_to_allocation(
+    row: allocation::ComputeAllocationRow,
+) -> Result<ComputeAllocation, ComputeRepositoryError> {
+    let effective_target = row.effective_target.ok_or_else(|| {
+        ComputeRepositoryError::invalid_stored_data(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "compute allocation is missing effective target",
+        ))
+    })?;
+    Ok(ComputeAllocation {
         tenant_id: row.tenant_id,
         allocation_id: row.allocation_id,
         consumer_domain: row.consumer_domain,
@@ -92,7 +105,7 @@ fn row_to_allocation(row: allocation::ComputeAllocationRow) -> ComputeAllocation
         instance_id: row.instance_id,
         node_id: row.node_id,
         requested_target: row.requested_target,
-        effective_target: row.effective_target.unwrap_or_default(),
+        effective_target,
         allocation_state: row.allocation_state,
         lease_owner: row.lease_owner,
         lease_expires_at: row.lease_expires_at,
@@ -101,13 +114,20 @@ fn row_to_allocation(row: allocation::ComputeAllocationRow) -> ComputeAllocation
         version: row.version,
         created_at: row.created_at,
         updated_at: row.updated_at,
-    }
+    })
 }
 
 #[async_trait]
 impl ComputeRepository for PgComputeRepository {
-    async fn upsert_node(&self, node: ComputeNode) {
-        let _ = node::upsert_node(
+    async fn upsert_node(&self, node: ComputeNode) -> Result<(), ComputeRepositoryError> {
+        let assurance_capabilities = serde_json::Value::Array(
+            node.assurance_capabilities
+                .iter()
+                .cloned()
+                .map(serde_json::Value::String)
+                .collect(),
+        );
+        node::upsert_node(
             &self.pool,
             &node.tenant_id,
             &node.node_id,
@@ -115,7 +135,7 @@ impl ComputeRepository for PgComputeRepository {
             &node.node_kind,
             &node.dispatch_endpoint,
             node.region.as_deref(),
-            &serde_json::to_value(&node.assurance_capabilities).unwrap_or_default(),
+            &assurance_capabilities,
             node.capacity_vcpu,
             node.capacity_memory_mb,
             node.capacity_disk_mb,
@@ -123,32 +143,43 @@ impl ComputeRepository for PgComputeRepository {
             &node.status,
             &node.metadata,
         )
-        .await;
+        .await
+        .map_err(|error| ComputeRepositoryError::operation_failed("upsert_node", error))?;
+        Ok(())
     }
 
-    async fn get_node(&self, tenant_id: &str, node_id: &str) -> Option<ComputeNode> {
+    async fn get_node(
+        &self,
+        tenant_id: &str,
+        node_id: &str,
+    ) -> Result<Option<ComputeNode>, ComputeRepositoryError> {
         node::get_node(&self.pool, tenant_id, node_id)
             .await
-            .ok()
-            .flatten()
+            .map_err(|error| ComputeRepositoryError::operation_failed("get_node", error))?
             .map(row_to_node)
+            .transpose()
     }
 
     async fn list_eligible_nodes(
         &self,
         tenant_id: &str,
         node_kind: Option<&str>,
-    ) -> Vec<ComputeNode> {
+    ) -> Result<Vec<ComputeNode>, ComputeRepositoryError> {
         node::list_eligible_nodes(&self.pool, tenant_id, node_kind)
             .await
-            .unwrap_or_default()
+            .map_err(|error| {
+                ComputeRepositoryError::operation_failed("list_eligible_nodes", error)
+            })?
             .into_iter()
             .map(row_to_node)
-            .collect()
+            .collect::<Result<Vec<_>, _>>()
     }
 
-    async fn upsert_offering(&self, offering: ComputeOffering) {
-        let _ = sqlx::query(
+    async fn upsert_offering(
+        &self,
+        offering: ComputeOffering,
+    ) -> Result<(), ComputeRepositoryError> {
+        sqlx::query(
             "INSERT INTO compute_offering (tenant_id, compute_offering_id, display_name, vcpu, memory_mb, disk_mb, assurance_level, unit_basis, status, version, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0, now(), now()) ON CONFLICT (tenant_id, compute_offering_id) DO UPDATE SET display_name = EXCLUDED.display_name, vcpu = EXCLUDED.vcpu, memory_mb = EXCLUDED.memory_mb, disk_mb = EXCLUDED.disk_mb, assurance_level = EXCLUDED.assurance_level, unit_basis = EXCLUDED.unit_basis, status = EXCLUDED.status, version = compute_offering.version + 1, updated_at = now()",
         )
         .bind(&offering.tenant_id)
@@ -161,10 +192,16 @@ impl ComputeRepository for PgComputeRepository {
         .bind(&offering.unit_basis)
         .bind(&offering.status)
         .execute(&*self.pool)
-        .await;
+        .await
+        .map_err(|error| ComputeRepositoryError::operation_failed("upsert_offering", error))?;
+        Ok(())
     }
 
-    async fn get_offering(&self, tenant_id: &str, offering_id: &str) -> Option<ComputeOffering> {
+    async fn get_offering(
+        &self,
+        tenant_id: &str,
+        offering_id: &str,
+    ) -> Result<Option<ComputeOffering>, ComputeRepositoryError> {
         let row = sqlx::query_as::<_, ComputeOfferingRow>(
             "SELECT tenant_id, compute_offering_id AS offering_id, display_name, vcpu, memory_mb, disk_mb, assurance_level, unit_basis, status, version, created_at::text AS created_at, updated_at::text AS updated_at, deleted_at::text AS deleted_at FROM compute_offering WHERE tenant_id = $1 AND compute_offering_id = $2 AND deleted_at IS NULL",
         )
@@ -172,9 +209,8 @@ impl ComputeRepository for PgComputeRepository {
         .bind(offering_id)
         .fetch_optional(&*self.pool)
         .await
-        .ok()
-        .flatten()?;
-        Some(ComputeOffering {
+        .map_err(|error| ComputeRepositoryError::operation_failed("get_offering", error))?;
+        Ok(row.map(|row| ComputeOffering {
             tenant_id: row.tenant_id,
             offering_id: row.offering_id,
             display_name: row.display_name,
@@ -188,30 +224,42 @@ impl ComputeRepository for PgComputeRepository {
             created_at: row.created_at,
             updated_at: row.updated_at,
             deleted_at: row.deleted_at,
-        })
+        }))
     }
 
-    async fn upsert_instance(&self, instance: ComputeInstance) {
-        let _ = instance::update_instance_state(
+    async fn upsert_instance(
+        &self,
+        instance: ComputeInstance,
+    ) -> Result<(), ComputeRepositoryError> {
+        instance::update_instance_state(
             &self.pool,
             &instance.tenant_id,
             &instance.instance_id,
             &instance.state,
             instance.node_id.as_deref(),
         )
-        .await;
+        .await
+        .map_err(|error| ComputeRepositoryError::operation_failed("upsert_instance", error))?;
+        Ok(())
     }
 
-    async fn get_instance(&self, tenant_id: &str, instance_id: &str) -> Option<ComputeInstance> {
+    async fn get_instance(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+    ) -> Result<Option<ComputeInstance>, ComputeRepositoryError> {
         instance::get_instance(&self.pool, tenant_id, instance_id)
             .await
-            .ok()
-            .flatten()
+            .map_err(|error| ComputeRepositoryError::operation_failed("get_instance", error))?
             .map(row_to_instance)
+            .transpose()
     }
 
-    async fn upsert_allocation(&self, allocation: ComputeAllocation) {
-        let _ = allocation::insert_allocation(
+    async fn upsert_allocation(
+        &self,
+        allocation: ComputeAllocation,
+    ) -> Result<(), ComputeRepositoryError> {
+        allocation::insert_allocation(
             &self.pool,
             &allocation.tenant_id,
             &allocation.allocation_id,
@@ -224,19 +272,21 @@ impl ComputeRepository for PgComputeRepository {
             allocation.lease_owner.as_deref(),
             allocation.lease_expires_at.as_deref(),
         )
-        .await;
+        .await
+        .map_err(|error| ComputeRepositoryError::operation_failed("upsert_allocation", error))?;
+        Ok(())
     }
 
     async fn get_allocation(
         &self,
         tenant_id: &str,
         allocation_id: &str,
-    ) -> Option<ComputeAllocation> {
+    ) -> Result<Option<ComputeAllocation>, ComputeRepositoryError> {
         allocation::get_allocation(&self.pool, tenant_id, allocation_id)
             .await
-            .ok()
-            .flatten()
+            .map_err(|error| ComputeRepositoryError::operation_failed("get_allocation", error))?
             .map(row_to_allocation)
+            .transpose()
     }
 
     async fn list_expired_allocations(
@@ -244,14 +294,16 @@ impl ComputeRepository for PgComputeRepository {
         tenant_id: &str,
         as_of: &str,
         limit: usize,
-    ) -> Vec<ComputeAllocation> {
+    ) -> Result<Vec<ComputeAllocation>, ComputeRepositoryError> {
         // Tenant filter rides in SQL for the PostgreSQL sweep.
         allocation::list_expired_allocations(&self.pool, tenant_id, as_of, limit as i64)
             .await
-            .unwrap_or_default()
+            .map_err(|error| {
+                ComputeRepositoryError::operation_failed("list_expired_allocations", error)
+            })?
             .into_iter()
             .map(row_to_allocation)
-            .collect()
+            .collect::<Result<Vec<_>, _>>()
     }
 }
 

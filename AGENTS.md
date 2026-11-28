@@ -15,7 +15,7 @@ and SDK.
 3. Global standards: `../sdkwork-specs/README.md`, then task-specific specs
    (`DATABASE_SPEC.md`, `DATABASE_FRAMEWORK_SPEC.md`, `RUST_CODE_SPEC.md`,
    `API_SPEC.md` as applicable).
-4. Design: `../../sdkwork-agents/docs/architecture/decisions/ADR-20261004-compute-lease-domain.md`.
+4. Design: `../sdkwork-agents/docs/architecture/decisions/ADR-20261004-compute-lease-domain.md`.
 
 ## Conventions
 
@@ -34,8 +34,19 @@ pnpm db:plan
 
 ## Boundaries
 
-- The kernel owns the runtime SPI inside instances; compute owns the
-  environment (nodes, offerings, instances, allocations).
+- Compute owns node, offering, instance, and allocation records. SDKWORK VM
+  owns runtime provider interfaces, adapters, execution, truthful provider
+  capabilities, and runtime observations. The Compute-owned runtime operation
+  port is declared by `sdkwork-compute-service`; VM implements that port.
+- Runtime execution requests carry Compute-resolved tenant, subject, optional
+  project, correlation, task, operation, idempotency, fencing, deadline, node,
+  and provider selection context. Adapters must not derive trusted identity
+  from raw headers or provider configuration.
+- The runtime provider port is an execution contract only. It does not imply
+  that Compute currently has durable lifecycle tasks, idempotency storage,
+  leases, desired-versus-observed persistence, task fencing/CAS, or a
+  production tenant lifecycle API. Do not expose lifecycle commands until
+  those controls and framework-resolved request context are implemented.
 - Consumers must not duplicate node/instance state; they persist
   allocation/instance references only.
 - Phase status: database domain scaffolded; service/API/worker crates are

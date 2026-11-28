@@ -10,38 +10,60 @@ use std::sync::RwLock;
 
 use async_trait::async_trait;
 
+use crate::error::ComputeRepositoryError;
 use crate::model::{ComputeAllocation, ComputeInstance, ComputeNode, ComputeOffering};
 
 /// Storage port for the compute domain. All operations are tenant-scoped by
 /// the `tenant_id` leading argument.
 #[async_trait]
 pub trait ComputeRepository: Send + Sync {
-    async fn upsert_node(&self, node: ComputeNode);
-    async fn get_node(&self, tenant_id: &str, node_id: &str) -> Option<ComputeNode>;
+    async fn upsert_node(&self, node: ComputeNode) -> Result<(), ComputeRepositoryError>;
+    async fn get_node(
+        &self,
+        tenant_id: &str,
+        node_id: &str,
+    ) -> Result<Option<ComputeNode>, ComputeRepositoryError>;
     async fn list_eligible_nodes(
         &self,
         tenant_id: &str,
         node_kind: Option<&str>,
-    ) -> Vec<ComputeNode>;
+    ) -> Result<Vec<ComputeNode>, ComputeRepositoryError>;
 
-    async fn upsert_offering(&self, offering: ComputeOffering);
-    async fn get_offering(&self, tenant_id: &str, offering_id: &str) -> Option<ComputeOffering>;
+    async fn upsert_offering(
+        &self,
+        offering: ComputeOffering,
+    ) -> Result<(), ComputeRepositoryError>;
+    async fn get_offering(
+        &self,
+        tenant_id: &str,
+        offering_id: &str,
+    ) -> Result<Option<ComputeOffering>, ComputeRepositoryError>;
 
-    async fn upsert_instance(&self, instance: ComputeInstance);
-    async fn get_instance(&self, tenant_id: &str, instance_id: &str) -> Option<ComputeInstance>;
+    async fn upsert_instance(
+        &self,
+        instance: ComputeInstance,
+    ) -> Result<(), ComputeRepositoryError>;
+    async fn get_instance(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+    ) -> Result<Option<ComputeInstance>, ComputeRepositoryError>;
 
-    async fn upsert_allocation(&self, allocation: ComputeAllocation);
+    async fn upsert_allocation(
+        &self,
+        allocation: ComputeAllocation,
+    ) -> Result<(), ComputeRepositoryError>;
     async fn get_allocation(
         &self,
         tenant_id: &str,
         allocation_id: &str,
-    ) -> Option<ComputeAllocation>;
+    ) -> Result<Option<ComputeAllocation>, ComputeRepositoryError>;
     async fn list_expired_allocations(
         &self,
         tenant_id: &str,
         as_of: &str,
         limit: usize,
-    ) -> Vec<ComputeAllocation>;
+    ) -> Result<Vec<ComputeAllocation>, ComputeRepositoryError>;
 }
 
 #[derive(Debug)]
@@ -88,22 +110,27 @@ impl Default for InMemoryComputeRepository {
 
 #[async_trait]
 impl ComputeRepository for InMemoryComputeRepository {
-    async fn upsert_node(&self, node: ComputeNode) {
+    async fn upsert_node(&self, node: ComputeNode) -> Result<(), ComputeRepositoryError> {
         let key = (node.tenant_id.clone(), node.node_id.clone());
         Self::write_guard(&self.nodes).insert(key, node);
+        Ok(())
     }
 
-    async fn get_node(&self, tenant_id: &str, node_id: &str) -> Option<ComputeNode> {
-        Self::read_guard(&self.nodes)
+    async fn get_node(
+        &self,
+        tenant_id: &str,
+        node_id: &str,
+    ) -> Result<Option<ComputeNode>, ComputeRepositoryError> {
+        Ok(Self::read_guard(&self.nodes)
             .get(&(tenant_id.to_string(), node_id.to_string()))
-            .cloned()
+            .cloned())
     }
 
     async fn list_eligible_nodes(
         &self,
         tenant_id: &str,
         node_kind: Option<&str>,
-    ) -> Vec<ComputeNode> {
+    ) -> Result<Vec<ComputeNode>, ComputeRepositoryError> {
         let nodes = Self::read_guard(&self.nodes);
         let mut rows: Vec<ComputeNode> = nodes
             .iter()
@@ -115,47 +142,67 @@ impl ComputeRepository for InMemoryComputeRepository {
             .map(|(_, n)| n.clone())
             .collect();
         rows.sort_by_key(|n| std::cmp::Reverse(n.max_units));
-        rows
+        Ok(rows)
     }
 
-    async fn upsert_offering(&self, offering: ComputeOffering) {
+    async fn upsert_offering(
+        &self,
+        offering: ComputeOffering,
+    ) -> Result<(), ComputeRepositoryError> {
         let key = (offering.tenant_id.clone(), offering.offering_id.clone());
         Self::write_guard(&self.offerings).insert(key, offering);
+        Ok(())
     }
 
-    async fn get_offering(&self, tenant_id: &str, offering_id: &str) -> Option<ComputeOffering> {
-        Self::read_guard(&self.offerings)
+    async fn get_offering(
+        &self,
+        tenant_id: &str,
+        offering_id: &str,
+    ) -> Result<Option<ComputeOffering>, ComputeRepositoryError> {
+        Ok(Self::read_guard(&self.offerings)
             .get(&(tenant_id.to_string(), offering_id.to_string()))
-            .cloned()
+            .cloned())
     }
 
-    async fn upsert_instance(&self, instance: ComputeInstance) {
+    async fn upsert_instance(
+        &self,
+        instance: ComputeInstance,
+    ) -> Result<(), ComputeRepositoryError> {
         let key = (instance.tenant_id.clone(), instance.instance_id.clone());
         Self::write_guard(&self.instances).insert(key, instance);
+        Ok(())
     }
 
-    async fn get_instance(&self, tenant_id: &str, instance_id: &str) -> Option<ComputeInstance> {
-        Self::read_guard(&self.instances)
+    async fn get_instance(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+    ) -> Result<Option<ComputeInstance>, ComputeRepositoryError> {
+        Ok(Self::read_guard(&self.instances)
             .get(&(tenant_id.to_string(), instance_id.to_string()))
-            .cloned()
+            .cloned())
     }
 
-    async fn upsert_allocation(&self, allocation: ComputeAllocation) {
+    async fn upsert_allocation(
+        &self,
+        allocation: ComputeAllocation,
+    ) -> Result<(), ComputeRepositoryError> {
         let key = (
             allocation.tenant_id.clone(),
             allocation.allocation_id.clone(),
         );
         Self::write_guard(&self.allocations).insert(key, allocation);
+        Ok(())
     }
 
     async fn get_allocation(
         &self,
         tenant_id: &str,
         allocation_id: &str,
-    ) -> Option<ComputeAllocation> {
-        Self::read_guard(&self.allocations)
+    ) -> Result<Option<ComputeAllocation>, ComputeRepositoryError> {
+        Ok(Self::read_guard(&self.allocations)
             .get(&(tenant_id.to_string(), allocation_id.to_string()))
-            .cloned()
+            .cloned())
     }
 
     async fn list_expired_allocations(
@@ -163,7 +210,7 @@ impl ComputeRepository for InMemoryComputeRepository {
         tenant_id: &str,
         as_of: &str,
         limit: usize,
-    ) -> Vec<ComputeAllocation> {
+    ) -> Result<Vec<ComputeAllocation>, ComputeRepositoryError> {
         let allocations = Self::read_guard(&self.allocations);
         let mut rows: Vec<ComputeAllocation> = allocations
             .iter()
@@ -172,6 +219,6 @@ impl ComputeRepository for InMemoryComputeRepository {
             .collect();
         rows.sort_by(|a, b| a.lease_expires_at.cmp(&b.lease_expires_at));
         rows.truncate(limit);
-        rows
+        Ok(rows)
     }
 }

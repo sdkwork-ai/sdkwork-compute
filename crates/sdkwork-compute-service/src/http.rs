@@ -1,9 +1,9 @@
 //! Internal HTTP surface for the compute domain (`/internal/v3/api/compute/*`).
 //!
-//! Internal APIs are consumed by the platform gateway, which applies IAM
-//! upstream; the tenant scope arrives as the `X-Tenant-Id` header. The App
-//! API surface (with the IAM adapter) mounts in the standalone gateway at
-//! phase 1.5 (ADR-20261004 roadmap).
+//! This is an internal scaffolding surface, not a production tenant lifecycle
+//! API. It reads tenant scope from `X-Tenant-Id`, emits placeholder trace ids,
+//! and does not execute provider operations. Production routes require the
+//! framework-resolved request context and durable lifecycle task service.
 
 use axum::{
     extract::{Path, Query, State},
@@ -242,9 +242,16 @@ async fn put_node(
         updated_at: now_stamp(),
         deleted_at: None,
     };
-    state.register_node(node).await;
-    let Some(stored) = state.get_node(&tenant_id, &node_id).await else {
-        return internal_error("node vanished immediately after registration").into_response();
+    if state.register_node(node).await.is_err() {
+        return internal_error("compute node could not be registered").into_response();
+    }
+    let stored = match state.get_node(&tenant_id, &node_id).await {
+        Ok(Some(stored)) => stored,
+        Ok(None) => {
+            return internal_error("compute node could not be read after registration")
+                .into_response();
+        }
+        Err(_) => return internal_error("compute node could not be read").into_response(),
     };
     (StatusCode::OK, Json(envelope(ItemData { item: stored }))).into_response()
 }
@@ -259,8 +266,9 @@ async fn get_node(
         Err(problem) => return problem.into_response(),
     };
     match state.get_node(&tenant_id, &node_id).await {
-        Some(node) => (StatusCode::OK, Json(envelope(ItemData { item: node }))).into_response(),
-        None => not_found("compute node not found").into_response(),
+        Ok(Some(node)) => (StatusCode::OK, Json(envelope(ItemData { item: node }))).into_response(),
+        Ok(None) => not_found("compute node not found").into_response(),
+        Err(_) => internal_error("compute node could not be read").into_response(),
     }
 }
 
@@ -273,9 +281,13 @@ async fn list_nodes(
         Ok(value) => value,
         Err(problem) => return problem.into_response(),
     };
-    let items = state
+    let items = match state
         .list_eligible_nodes(&tenant_id, query.node_kind.as_deref())
-        .await;
+        .await
+    {
+        Ok(items) => items,
+        Err(_) => return internal_error("compute nodes could not be listed").into_response(),
+    };
     let total = items.len();
     (
         StatusCode::OK,
@@ -322,9 +334,16 @@ async fn post_instance(
         updated_at: now_stamp(),
         deleted_at: None,
     };
-    state.create_instance(instance).await;
-    let Some(stored) = state.get_instance(&tenant_id, &body.instance_id).await else {
-        return internal_error("instance vanished immediately after creation").into_response();
+    if state.create_instance(instance).await.is_err() {
+        return internal_error("compute instance could not be recorded").into_response();
+    }
+    let stored = match state.get_instance(&tenant_id, &body.instance_id).await {
+        Ok(Some(stored)) => stored,
+        Ok(None) => {
+            return internal_error("compute instance could not be read after creation")
+                .into_response();
+        }
+        Err(_) => return internal_error("compute instance could not be read").into_response(),
     };
     (
         StatusCode::CREATED,
@@ -343,10 +362,11 @@ async fn get_instance(
         Err(problem) => return problem.into_response(),
     };
     match state.get_instance(&tenant_id, &instance_id).await {
-        Some(instance) => {
+        Ok(Some(instance)) => {
             (StatusCode::OK, Json(envelope(ItemData { item: instance }))).into_response()
         }
-        None => not_found("compute instance not found").into_response(),
+        Ok(None) => not_found("compute instance not found").into_response(),
+        Err(_) => internal_error("compute instance could not be read").into_response(),
     }
 }
 
@@ -378,9 +398,16 @@ async fn put_allocation(
         created_at: now_stamp(),
         updated_at: now_stamp(),
     };
-    state.record_allocation(allocation).await;
-    let Some(stored) = state.get_allocation(&tenant_id, &allocation_id).await else {
-        return internal_error("allocation vanished immediately after recording").into_response();
+    if state.record_allocation(allocation).await.is_err() {
+        return internal_error("compute allocation could not be recorded").into_response();
+    }
+    let stored = match state.get_allocation(&tenant_id, &allocation_id).await {
+        Ok(Some(stored)) => stored,
+        Ok(None) => {
+            return internal_error("compute allocation could not be read after recording")
+                .into_response();
+        }
+        Err(_) => return internal_error("compute allocation could not be read").into_response(),
     };
     (StatusCode::OK, Json(envelope(ItemData { item: stored }))).into_response()
 }
@@ -395,12 +422,13 @@ async fn get_allocation(
         Err(problem) => return problem.into_response(),
     };
     match state.get_allocation(&tenant_id, &allocation_id).await {
-        Some(allocation) => (
+        Ok(Some(allocation)) => (
             StatusCode::OK,
             Json(envelope(ItemData { item: allocation })),
         )
             .into_response(),
-        None => not_found("compute allocation not found").into_response(),
+        Ok(None) => not_found("compute allocation not found").into_response(),
+        Err(_) => internal_error("compute allocation could not be read").into_response(),
     }
 }
 
@@ -409,9 +437,13 @@ async fn post_reconcile(State(state): State<ComputeHttpState>, headers: HeaderMa
         Ok(value) => value,
         Err(problem) => return problem.into_response(),
     };
-    let reconciled = state
+    let reconciled = match state
         .reconcile_expired_allocations(&tenant_id, &now_stamp(), 100)
-        .await;
+        .await
+    {
+        Ok(reconciled) => reconciled,
+        Err(_) => return internal_error("allocation reconciliation failed").into_response(),
+    };
     (
         StatusCode::OK,
         Json(envelope(ItemData {
@@ -455,6 +487,8 @@ pub fn build_internal_routes(state: ComputeHttpState) -> Router {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used)]
+
     use super::*;
     use crate::repository::InMemoryComputeRepository;
     use axum::body::Body;
@@ -633,13 +667,15 @@ mod tests {
         assert_eq!(
             service
                 .reconcile_expired_allocations("10", "2026-10-02T00:00:00Z", 10)
-                .await,
+                .await
+                .expect("future reconciliation succeeds"),
             0
         );
         assert_eq!(
             service
                 .reconcile_expired_allocations("10", "2026-10-04T00:00:00Z", 10)
-                .await,
+                .await
+                .expect("expired allocation reconciliation succeeds"),
             1
         );
 

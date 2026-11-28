@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use crate::error::ComputeRepositoryError;
 use crate::model::{ComputeAllocation, ComputeInstance, ComputeNode};
 use crate::repository::ComputeRepository;
 
@@ -21,11 +22,15 @@ impl ComputeService {
         Self { repo }
     }
 
-    pub async fn register_node(&self, node: ComputeNode) {
-        self.repo.upsert_node(node).await;
+    pub async fn register_node(&self, node: ComputeNode) -> Result<(), ComputeRepositoryError> {
+        self.repo.upsert_node(node).await
     }
 
-    pub async fn get_node(&self, tenant_id: &str, node_id: &str) -> Option<ComputeNode> {
+    pub async fn get_node(
+        &self,
+        tenant_id: &str,
+        node_id: &str,
+    ) -> Result<Option<ComputeNode>, ComputeRepositoryError> {
         self.repo.get_node(tenant_id, node_id).await
     }
 
@@ -33,31 +38,37 @@ impl ComputeService {
         &self,
         tenant_id: &str,
         node_kind: Option<&str>,
-    ) -> Vec<ComputeNode> {
+    ) -> Result<Vec<ComputeNode>, ComputeRepositoryError> {
         self.repo.list_eligible_nodes(tenant_id, node_kind).await
     }
 
-    pub async fn create_instance(&self, instance: ComputeInstance) {
-        self.repo.upsert_instance(instance).await;
+    pub async fn create_instance(
+        &self,
+        instance: ComputeInstance,
+    ) -> Result<(), ComputeRepositoryError> {
+        self.repo.upsert_instance(instance).await
     }
 
     pub async fn get_instance(
         &self,
         tenant_id: &str,
         instance_id: &str,
-    ) -> Option<ComputeInstance> {
+    ) -> Result<Option<ComputeInstance>, ComputeRepositoryError> {
         self.repo.get_instance(tenant_id, instance_id).await
     }
 
-    pub async fn record_allocation(&self, allocation: ComputeAllocation) {
-        self.repo.upsert_allocation(allocation).await;
+    pub async fn record_allocation(
+        &self,
+        allocation: ComputeAllocation,
+    ) -> Result<(), ComputeRepositoryError> {
+        self.repo.upsert_allocation(allocation).await
     }
 
     pub async fn get_allocation(
         &self,
         tenant_id: &str,
         allocation_id: &str,
-    ) -> Option<ComputeAllocation> {
+    ) -> Result<Option<ComputeAllocation>, ComputeRepositoryError> {
         self.repo.get_allocation(tenant_id, allocation_id).await
     }
 
@@ -68,24 +79,26 @@ impl ComputeService {
         tenant_id: &str,
         as_of: &str,
         limit: usize,
-    ) -> usize {
+    ) -> Result<usize, ComputeRepositoryError> {
         let expired = self
             .repo
             .list_expired_allocations(tenant_id, as_of, limit)
-            .await;
+            .await?;
         let mut reconciled = 0;
         for mut allocation in expired {
             allocation.allocation_state = "expired".to_string();
             allocation.version += 1;
-            self.repo.upsert_allocation(allocation).await;
+            self.repo.upsert_allocation(allocation).await?;
             reconciled += 1;
         }
-        reconciled
+        Ok(reconciled)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used)]
+
     use super::*;
     use crate::repository::InMemoryComputeRepository;
 
@@ -140,17 +153,25 @@ mod tests {
 
         service
             .register_node(make_node("10", "node.1", "active"))
-            .await;
+            .await
+            .expect("node registration succeeds");
         service
             .register_node(make_node("10", "node.2", "draining"))
-            .await;
+            .await
+            .expect("node registration succeeds");
 
-        let eligible = service.list_eligible_nodes("10", Some("docker")).await;
+        let eligible = service
+            .list_eligible_nodes("10", Some("docker"))
+            .await
+            .expect("eligible nodes can be listed");
         assert_eq!(eligible.len(), 1);
         assert_eq!(eligible[0].node_id, "node.1");
 
         // Tenant isolation: another tenant sees nothing.
-        let other = service.list_eligible_nodes("20", Some("docker")).await;
+        let other = service
+            .list_eligible_nodes("20", Some("docker"))
+            .await
+            .expect("other tenant nodes can be listed");
         assert!(other.is_empty());
     }
 
@@ -160,22 +181,26 @@ mod tests {
 
         service
             .record_allocation(make_allocation("10", "alloc.1", "2026-10-03T00:00:00Z"))
-            .await;
+            .await
+            .expect("allocation insert succeeds");
 
         let reconciled = service
             .reconcile_expired_allocations("10", "2026-10-04T00:00:00Z", 10)
-            .await;
+            .await
+            .expect("reconciliation succeeds");
         assert_eq!(reconciled, 1);
 
         let alloc = service
             .get_allocation("10", "alloc.1")
             .await
+            .expect("allocation lookup succeeds")
             .expect("allocation exists");
         assert_eq!(alloc.allocation_state, "expired");
 
         let reconciled_again = service
             .reconcile_expired_allocations("10", "2026-10-04T00:00:00Z", 10)
-            .await;
+            .await
+            .expect("repeat reconciliation succeeds");
         assert_eq!(reconciled_again, 0);
     }
 }
