@@ -29,7 +29,12 @@ pub struct ComputeInstanceRow {
     pub deleted_at: Option<String>,
 }
 
-const INSTANCE_COLUMNS: &str = "tenant_id, instance_id, owned_by, purpose, offering_id, node_id, vcpu, memory_mb, disk_mb, assurance_level, state, expires_at::text AS expires_at, renewed_until::text AS renewed_until, endpoints::text AS endpoints, metrics::text AS metrics, workspace_ref, last_failure, version, created_at::text AS created_at, updated_at::text AS updated_at, deleted_at::text AS deleted_at";
+const INSTANCE_COLUMNS: &str = "tenant_id, compute_instance_id AS instance_id, owned_by, purpose, compute_offering_id AS offering_id, compute_node_id AS node_id, vcpu, memory_mb, disk_mb, assurance_level, state, expires_at::text AS expires_at, renewed_until::text AS renewed_until, endpoints::text AS endpoints, metrics::text AS metrics, workspace_ref, last_failure, version, created_at::text AS created_at, updated_at::text AS updated_at, deleted_at::text AS deleted_at";
+const INSTANCE_KEY_FILTER: &str =
+    "tenant_id = $1 AND compute_instance_id = $2 AND deleted_at IS NULL";
+const INSERT_INSTANCE_SQL: &str = "INSERT INTO compute_instance (tenant_id, compute_instance_id, owned_by, purpose, compute_offering_id, vcpu, memory_mb, disk_mb, assurance_level, state, version, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'requested', 0, now(), now())";
+const UPDATE_INSTANCE_STATE_SQL: &str = "UPDATE compute_instance SET state = $3, compute_node_id = COALESCE($4, compute_node_id), version = version + 1, updated_at = now() WHERE tenant_id = $1 AND compute_instance_id = $2 AND deleted_at IS NULL";
+const EXPIRED_INSTANCE_FILTER: &str = "state = 'active' AND expires_at IS NOT NULL AND expires_at < $1::timestamptz AND deleted_at IS NULL ORDER BY expires_at ASC, compute_instance_id ASC LIMIT $2";
 
 #[allow(clippy::too_many_arguments)]
 pub async fn insert_instance(
@@ -44,20 +49,18 @@ pub async fn insert_instance(
     disk_mb: i64,
     assurance_level: &str,
 ) -> RepoResult<()> {
-    sqlx::query(
-        "INSERT INTO compute_instance (tenant_id, instance_id, owned_by, purpose, offering_id, vcpu, memory_mb, disk_mb, assurance_level, state, version, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'requested', 0, now(), now())",
-    )
-    .bind(tenant_id)
-    .bind(instance_id)
-    .bind(owned_by)
-    .bind(purpose)
-    .bind(offering_id)
-    .bind(vcpu)
-    .bind(memory_mb)
-    .bind(disk_mb)
-    .bind(assurance_level)
-    .execute(pool)
-    .await?;
+    sqlx::query(INSERT_INSTANCE_SQL)
+        .bind(tenant_id)
+        .bind(instance_id)
+        .bind(owned_by)
+        .bind(purpose)
+        .bind(offering_id)
+        .bind(vcpu)
+        .bind(memory_mb)
+        .bind(disk_mb)
+        .bind(assurance_level)
+        .execute(pool)
+        .await?;
     Ok(())
 }
 
@@ -66,9 +69,8 @@ pub async fn get_instance(
     tenant_id: &str,
     instance_id: &str,
 ) -> RepoResult<Option<ComputeInstanceRow>> {
-    let query = format!(
-        "SELECT {INSTANCE_COLUMNS} FROM compute_instance WHERE tenant_id = $1 AND instance_id = $2 AND deleted_at IS NULL"
-    );
+    let query =
+        format!("SELECT {INSTANCE_COLUMNS} FROM compute_instance WHERE {INSTANCE_KEY_FILTER}");
     let row = sqlx::query_as::<_, ComputeInstanceRow>(&query)
         .bind(tenant_id)
         .bind(instance_id)
@@ -84,15 +86,13 @@ pub async fn update_instance_state(
     state: &str,
     node_id: Option<&str>,
 ) -> RepoResult<()> {
-    sqlx::query(
-        "UPDATE compute_instance SET state = $3, node_id = COALESCE($4, node_id), version = version + 1, updated_at = now() WHERE tenant_id = $1 AND instance_id = $2 AND deleted_at IS NULL",
-    )
-    .bind(tenant_id)
-    .bind(instance_id)
-    .bind(state)
-    .bind(node_id)
-    .execute(pool)
-    .await?;
+    sqlx::query(UPDATE_INSTANCE_STATE_SQL)
+        .bind(tenant_id)
+        .bind(instance_id)
+        .bind(state)
+        .bind(node_id)
+        .execute(pool)
+        .await?;
     Ok(())
 }
 
@@ -101,13 +101,39 @@ pub async fn list_expired_instances(
     now: &str,
     limit: i64,
 ) -> RepoResult<Vec<ComputeInstanceRow>> {
-    let query = format!(
-        "SELECT {INSTANCE_COLUMNS} FROM compute_instance WHERE state = 'active' AND expires_at IS NOT NULL AND expires_at < $1::timestamptz AND deleted_at IS NULL ORDER BY expires_at ASC LIMIT $2"
-    );
+    let query =
+        format!("SELECT {INSTANCE_COLUMNS} FROM compute_instance WHERE {EXPIRED_INSTANCE_FILTER}");
     let rows = sqlx::query_as::<_, ComputeInstanceRow>(&query)
         .bind(now)
         .bind(limit)
         .fetch_all(pool)
         .await?;
     Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        EXPIRED_INSTANCE_FILTER, INSERT_INSTANCE_SQL, INSTANCE_COLUMNS, INSTANCE_KEY_FILTER,
+        UPDATE_INSTANCE_STATE_SQL,
+    };
+
+    #[test]
+    fn instance_projection_aliases_physical_identifiers_to_domain_fields() {
+        assert!(INSTANCE_COLUMNS.contains("compute_instance_id AS instance_id"));
+        assert!(INSTANCE_COLUMNS.contains("compute_offering_id AS offering_id"));
+        assert!(INSTANCE_COLUMNS.contains("compute_node_id AS node_id"));
+    }
+
+    #[test]
+    fn instance_queries_use_baseline_physical_identifiers() {
+        assert!(INSERT_INSTANCE_SQL.contains("compute_instance_id"));
+        assert!(INSERT_INSTANCE_SQL.contains("compute_offering_id"));
+        assert!(INSTANCE_KEY_FILTER.contains("compute_instance_id"));
+        assert!(UPDATE_INSTANCE_STATE_SQL.contains("compute_instance_id"));
+        assert!(UPDATE_INSTANCE_STATE_SQL.contains("compute_node_id"));
+        assert!(EXPIRED_INSTANCE_FILTER.contains("compute_instance_id"));
+        assert!(!INSERT_INSTANCE_SQL.contains("(tenant_id, instance_id"));
+        assert!(!UPDATE_INSTANCE_STATE_SQL.contains(" SET state = $3, node_id"));
+    }
 }
