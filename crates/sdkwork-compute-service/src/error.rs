@@ -5,6 +5,18 @@ use thiserror::Error;
 /// Storage failures returned by a compute repository implementation.
 #[derive(Debug, Error)]
 pub enum ComputeRepositoryError {
+    /// Runtime operation request is malformed or its identity conflicts with stored work.
+    #[error("compute runtime operation request is invalid or conflicts with existing work")]
+    InvalidRuntimeOperation,
+    /// An operation identity or idempotency key was reused for different request content.
+    #[error("compute runtime operation idempotency conflict")]
+    IdempotencyConflict,
+    /// No eligible node has enough reserved capacity for the request.
+    #[error("compute capacity is unavailable")]
+    NoCapacity,
+    /// Existing Compute records cannot be reconciled with the request.
+    #[error("compute provisioning conflicts with existing records")]
+    ProvisioningConflict,
     /// A repository operation failed. The source is retained for diagnostics
     /// and must not be copied into a public API response.
     #[error("compute repository {operation} failed")]

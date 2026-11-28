@@ -18,11 +18,50 @@ use std::sync::Arc;
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
+use crate::lifecycle_task::RuntimeOperationTask;
 use crate::model::{ComputeAllocation, ComputeInstance, ComputeNode};
+use crate::provisioning::ComputeProvisionRequest;
 use crate::service::ComputeService;
 
 /// Shared application state for the compute HTTP surface.
 pub type ComputeHttpState = Arc<ComputeService>;
+
+/// Caller scope resolved by the platform authentication boundary.
+///
+/// Compute does not parse credentials itself. A process host must inject an
+/// implementation of [`ComputeRequestAuthenticator`] backed by the platform
+/// IAM/token verifier before mounting the authenticated routes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AuthenticatedComputeCaller {
+    pub tenant_id: String,
+    pub subject_id: String,
+    pub project_id: Option<String>,
+}
+
+/// Sanitized failures returned by the host authentication adapter.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ComputeAuthenticationError {
+    /// The credential is absent or does not authorize the caller.
+    Unauthorized,
+    /// The authority required to verify the credential is unavailable.
+    Unavailable,
+}
+
+/// Framework/platform authentication port for the public Compute routes.
+#[async_trait::async_trait]
+pub trait ComputeRequestAuthenticator: Send + Sync {
+    async fn authenticate(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<AuthenticatedComputeCaller, ComputeAuthenticationError>;
+}
+
+/// State for the authenticated Compute command/query routes.
+#[derive(Clone)]
+pub struct AuthenticatedComputeHttpState {
+    pub compute: ComputeHttpState,
+    pub authenticator: Arc<dyn ComputeRequestAuthenticator>,
+}
 
 // ---------- Envelope (API_SPEC sections 14/15) ----------
 
@@ -109,6 +148,23 @@ fn internal_error(detail: &str) -> ApiProblem {
     ApiProblem {
         status: StatusCode::INTERNAL_SERVER_ERROR,
         body: problem(StatusCode::INTERNAL_SERVER_ERROR, 50001, detail),
+    }
+}
+
+fn authentication_error(error: ComputeAuthenticationError) -> ApiProblem {
+    match error {
+        ComputeAuthenticationError::Unauthorized => ApiProblem {
+            status: StatusCode::UNAUTHORIZED,
+            body: problem(StatusCode::UNAUTHORIZED, 40101, "authentication required"),
+        },
+        ComputeAuthenticationError::Unavailable => ApiProblem {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            body: problem(
+                StatusCode::SERVICE_UNAVAILABLE,
+                50301,
+                "authentication authority unavailable",
+            ),
+        },
     }
 }
 
@@ -453,6 +509,145 @@ async fn post_reconcile(State(state): State<ComputeHttpState>, headers: HeaderMa
         .into_response()
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProvisionedData {
+    instance: ComputeInstance,
+    allocation: ComputeAllocation,
+    runtime_task: RuntimeOperationTask,
+}
+
+async fn authenticate_caller(
+    state: &AuthenticatedComputeHttpState,
+    headers: &HeaderMap,
+) -> Result<AuthenticatedComputeCaller, ApiProblem> {
+    let caller = state
+        .authenticator
+        .authenticate(headers)
+        .await
+        .map_err(authentication_error)?;
+    if caller.tenant_id.trim().is_empty()
+        || caller.subject_id.trim().is_empty()
+        || caller.tenant_id.len() > 128
+        || caller.subject_id.len() > 256
+        || caller.tenant_id.bytes().any(|byte| byte.is_ascii_control())
+        || caller
+            .subject_id
+            .bytes()
+            .any(|byte| byte.is_ascii_control())
+        || caller.project_id.as_deref().is_some_and(|project| {
+            project.trim().is_empty()
+                || project.len() > 256
+                || project.bytes().any(|byte| byte.is_ascii_control())
+        })
+    {
+        return Err(authentication_error(
+            ComputeAuthenticationError::Unavailable,
+        ));
+    }
+    Ok(caller)
+}
+
+async fn post_authenticated_provision(
+    State(state): State<AuthenticatedComputeHttpState>,
+    headers: HeaderMap,
+    Json(body): Json<ComputeProvisionRequest>,
+) -> Response {
+    let caller = match authenticate_caller(&state, &headers).await {
+        Ok(caller) => caller,
+        Err(problem) => return problem.into_response(),
+    };
+    if body.tenant_id != caller.tenant_id
+        || body.subject_id != caller.subject_id
+        || body.project_id != caller.project_id
+    {
+        return ApiProblem {
+            status: StatusCode::FORBIDDEN,
+            body: problem(
+                StatusCode::FORBIDDEN,
+                40301,
+                "caller scope does not match request",
+            ),
+        }
+        .into_response();
+    }
+    let provisioned = match state.compute.provision(body).await {
+        Ok(provisioned) => provisioned,
+        Err(crate::error::ComputeRepositoryError::NoCapacity) => {
+            return ApiProblem {
+                status: StatusCode::CONFLICT,
+                body: problem(
+                    StatusCode::CONFLICT,
+                    40901,
+                    "compute capacity is unavailable",
+                ),
+            }
+            .into_response();
+        }
+        Err(crate::error::ComputeRepositoryError::IdempotencyConflict) => {
+            return ApiProblem {
+                status: StatusCode::CONFLICT,
+                body: problem(
+                    StatusCode::CONFLICT,
+                    40902,
+                    "operation idempotency conflict",
+                ),
+            }
+            .into_response();
+        }
+        Err(crate::error::ComputeRepositoryError::ProvisioningConflict) => {
+            return ApiProblem {
+                status: StatusCode::CONFLICT,
+                body: problem(StatusCode::CONFLICT, 40903, "compute provisioning conflict"),
+            }
+            .into_response();
+        }
+        Err(crate::error::ComputeRepositoryError::InvalidRuntimeOperation) => {
+            return from_validation("compute provisioning request is invalid").into_response();
+        }
+        Err(_) => return internal_error("compute provisioning failed").into_response(),
+    };
+    (
+        StatusCode::ACCEPTED,
+        Json(envelope(ItemData {
+            item: ProvisionedData {
+                instance: provisioned.instance,
+                allocation: provisioned.allocation,
+                runtime_task: provisioned.runtime_task,
+            },
+        })),
+    )
+        .into_response()
+}
+
+async fn get_authenticated_runtime_operation(
+    State(state): State<AuthenticatedComputeHttpState>,
+    Path(operation_id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let caller = match authenticate_caller(&state, &headers).await {
+        Ok(caller) => caller,
+        Err(problem) => return problem.into_response(),
+    };
+    let task = match state
+        .compute
+        .get_runtime_operation(&caller.tenant_id, &operation_id)
+        .await
+    {
+        Ok(Some(task)) => task,
+        Ok(None) => return not_found("compute runtime operation not found").into_response(),
+        Err(_) => {
+            return internal_error("compute runtime operation could not be read").into_response()
+        }
+    };
+    if task.request.context.subject_id != caller.subject_id
+        || task.request.context.project_id != caller.project_id
+    {
+        return not_found("compute runtime operation not found").into_response();
+    }
+    (StatusCode::OK, Json(envelope(ItemData { item: task }))).into_response()
+}
+
 fn tenant_scope(headers: &HeaderMap) -> Result<String, ApiProblem> {
     require_tenant(
         headers
@@ -485,6 +680,24 @@ pub fn build_internal_routes(state: ComputeHttpState) -> Router {
         .with_state(state)
 }
 
+/// Builds the authenticated Compute command/query routes.
+///
+/// The caller authenticator is mandatory and supplied by the process host.
+/// This route set is intentionally separate from [`build_internal_routes`],
+/// whose legacy tenant-header surface remains a migration/diagnostic API.
+pub fn build_authenticated_routes(state: AuthenticatedComputeHttpState) -> Router {
+    Router::new()
+        .route(
+            "/internal/v3/api/compute/provision",
+            post(post_authenticated_provision),
+        )
+        .route(
+            "/internal/v3/api/compute/runtime-operations/{operationId}",
+            get(get_authenticated_runtime_operation),
+        )
+        .with_state(state)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used, clippy::unwrap_used)]
@@ -494,6 +707,29 @@ mod tests {
     use axum::body::Body;
     use axum::http::Request;
     use tower::ServiceExt;
+
+    struct TestAuthenticator;
+
+    #[async_trait::async_trait]
+    impl ComputeRequestAuthenticator for TestAuthenticator {
+        async fn authenticate(
+            &self,
+            headers: &HeaderMap,
+        ) -> Result<AuthenticatedComputeCaller, ComputeAuthenticationError> {
+            if headers
+                .get("authorization")
+                .and_then(|value| value.to_str().ok())
+                != Some("Bearer test-token")
+            {
+                return Err(ComputeAuthenticationError::Unauthorized);
+            }
+            Ok(AuthenticatedComputeCaller {
+                tenant_id: "10".to_owned(),
+                subject_id: "subject-10".to_owned(),
+                project_id: Some("project-1".to_owned()),
+            })
+        }
+    }
 
     fn test_app() -> (Router, Arc<ComputeService>) {
         let service = Arc::new(ComputeService::new(Arc::new(
@@ -507,6 +743,9 @@ mod tests {
             "nodeKind": "docker",
             "dispatchEndpoint": "unix:///run/docker.sock",
             "assuranceCapabilities": ["container"],
+            "capacityVcpu": 8,
+            "capacityMemoryMb": 16384,
+            "capacityDiskMb": 102400,
             "maxUnits": 4,
             "status": status
         });
@@ -688,6 +927,75 @@ mod tests {
         let response = app.oneshot(request).await.unwrap();
         let body = to_bytes(response).await;
         assert_eq!(body["data"]["item"]["allocationState"], "expired");
+    }
+
+    #[tokio::test]
+    async fn authenticated_provision_requires_authority_and_returns_task() {
+        let service = Arc::new(ComputeService::new(Arc::new(
+            InMemoryComputeRepository::new(),
+        )));
+        let legacy = build_internal_routes(service.clone());
+        assert_eq!(
+            put_node(&legacy, "node.auth", "active").await,
+            StatusCode::OK
+        );
+        let app = build_authenticated_routes(AuthenticatedComputeHttpState {
+            compute: service,
+            authenticator: Arc::new(TestAuthenticator),
+        });
+        let body = serde_json::json!({
+            "tenantId": "10",
+            "subjectId": "subject-10",
+            "projectId": "project-1",
+            "correlationId": "corr-auth",
+            "taskId": "task-auth",
+            "operationId": "operation-auth",
+            "idempotencyKey": "idem-auth",
+            "instanceId": "instance-auth",
+            "allocationId": "allocation-auth",
+            "consumerDomain": "custom",
+            "consumerRef": "deployment-auth",
+            "purpose": "custom",
+            "providerType": "docker",
+            "nodeKind": "docker",
+            "assuranceLevel": "container",
+            "requestedTarget": "in_process",
+            "vcpu": 1,
+            "memoryMb": 512,
+            "diskMb": 1024,
+            "image": "registry.example/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "command": ["serve"],
+            "deadlineUnixMs": 1888000000000_i64
+        });
+        let request = Request::builder()
+            .method("POST")
+            .uri("/internal/v3/api/compute/provision")
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        let request = Request::builder()
+            .method("POST")
+            .uri("/internal/v3/api/compute/provision")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer test-token")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        let payload = to_bytes(response).await;
+        assert_eq!(payload["data"]["item"]["instance"]["state"], "provisioning");
+
+        let request = Request::builder()
+            .method("GET")
+            .uri("/internal/v3/api/compute/runtime-operations/operation-auth")
+            .header("authorization", "Bearer test-token")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
     }
 
     async fn to_bytes(response: Response) -> serde_json::Value {

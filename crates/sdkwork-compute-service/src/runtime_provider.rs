@@ -97,6 +97,47 @@ pub struct RuntimeOperationRequest {
     pub operation: RuntimeOperation,
 }
 
+/// Validates identity, deadline, and bounded text fields before task persistence.
+///
+/// # Errors
+///
+/// Returns `Rejected` when trusted Compute context is incomplete or malformed.
+pub fn validate_runtime_operation_request(
+    request: &RuntimeOperationRequest,
+) -> Result<(), RuntimeProviderError> {
+    let context = &request.context;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| RuntimeProviderError::Rejected)?
+        .as_millis();
+    let deadline =
+        u128::try_from(context.deadline_unix_ms).map_err(|_| RuntimeProviderError::Rejected)?;
+    let valid_project = context
+        .project_id
+        .as_deref()
+        .is_none_or(valid_runtime_identifier);
+    if !valid_runtime_identifier(&request.provider_type)
+        || !valid_runtime_identifier(&request.node_id)
+        || !valid_runtime_identifier(&request.instance_id)
+        || request
+            .provider_instance_id
+            .as_deref()
+            .is_some_and(|value| !valid_runtime_identifier(value))
+        || !valid_runtime_identifier(&context.tenant_id)
+        || !valid_runtime_identifier(&context.subject_id)
+        || !valid_project
+        || !valid_runtime_identifier(&context.correlation_id)
+        || !valid_runtime_identifier(&context.task_id)
+        || !valid_runtime_identifier(&context.operation_id)
+        || !valid_runtime_identifier(&context.idempotency_key)
+        || context.fencing_generation < 0
+        || deadline <= now
+    {
+        return Err(RuntimeProviderError::Rejected);
+    }
+    Ok(())
+}
+
 /// Outcome classification returned alongside the provider observation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -179,9 +220,28 @@ pub fn validate_runtime_operation_observation(
     }
 
     if let Some(provider_instance_id) = observation.provider_instance_id.as_deref() {
-        if !valid_runtime_identifier(provider_instance_id) {
+        if !valid_runtime_identifier(provider_instance_id)
+            || request
+                .provider_instance_id
+                .as_deref()
+                .is_some_and(|expected| expected != provider_instance_id)
+        {
             return Err(RuntimeProviderError::InvalidResponse);
         }
+    }
+
+    if observation.endpoints.len() > 64
+        || observation.endpoints.iter().any(|endpoint| {
+            !valid_runtime_identifier(&endpoint.name)
+                || endpoint.name.len() > 64
+                || !matches!(endpoint.protocol.as_str(), "tcp" | "udp" | "http" | "https")
+                || !valid_runtime_endpoint_address(&endpoint.address)
+                || endpoint.address.len() > 256
+                || endpoint.port == 0
+        })
+        || !valid_runtime_metrics(&observation.metrics)
+    {
+        return Err(RuntimeProviderError::InvalidResponse);
     }
 
     let create_applied = matches!(request.operation, RuntimeOperation::Create(_))
@@ -203,13 +263,72 @@ pub fn validate_runtime_operation_observation(
     Ok(())
 }
 
+fn valid_runtime_metrics(metrics: &Value) -> bool {
+    match metrics {
+        Value::Null => true,
+        Value::Object(entries) => {
+            entries.len() <= 64
+                && entries.iter().all(|(key, value)| {
+                    !key.is_empty()
+                        && key.len() <= 64
+                        && key.bytes().all(|byte| {
+                            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'
+                        })
+                        && value.as_f64().is_some_and(f64::is_finite)
+                })
+        }
+        _ => false,
+    }
+}
+
+fn valid_runtime_endpoint_address(address: &str) -> bool {
+    if address.contains('@')
+        || address.contains("://")
+        || address.contains('/')
+        || address.contains('?')
+        || address.contains('#')
+    {
+        return false;
+    }
+
+    let ip_address = address
+        .strip_prefix('[')
+        .and_then(|value| value.strip_suffix(']'))
+        .unwrap_or(address);
+    if ip_address.parse::<std::net::IpAddr>().is_ok() {
+        return true;
+    }
+
+    let hostname = address.strip_suffix('.').unwrap_or(address);
+    !hostname.is_empty()
+        && hostname.len() <= 253
+        && hostname.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                && label
+                    .bytes()
+                    .next()
+                    .is_some_and(|byte| byte.is_ascii_alphanumeric())
+                && label
+                    .bytes()
+                    .next_back()
+                    .is_some_and(|byte| byte.is_ascii_alphanumeric())
+        })
+}
+
 fn valid_runtime_identifier(value: &str) -> bool {
-    !value.is_empty()
+    !value.trim().is_empty()
+        && value.len() <= 256
+        && !value.bytes().any(|byte| byte.is_ascii_control())
 }
 
 /// Sanitized provider failures. Errors intentionally contain no free-form
 /// provider messages that could disclose credentials, host paths, or payloads.
-#[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Error, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RuntimeProviderError {
     /// The adapter does not implement the operation.
     #[error("runtime provider does not support {operation:?}")]
@@ -372,6 +491,67 @@ mod tests {
         assert_eq!(
             validate_runtime_operation_observation(&request(), &response),
             Err(RuntimeProviderError::InvalidResponse)
+        );
+    }
+
+    #[test]
+    fn rejects_observation_metrics_that_contain_untyped_strings() {
+        let mut response = observation();
+        response.metrics = serde_json::json!({ "credential": "secret-value" });
+        assert_eq!(
+            validate_runtime_operation_observation(&request(), &response),
+            Err(RuntimeProviderError::InvalidResponse)
+        );
+    }
+
+    #[test]
+    fn rejects_provider_endpoint_credentials() {
+        let mut response = observation();
+        response.endpoints.push(RuntimeEndpoint {
+            name: "api".to_owned(),
+            protocol: "https".to_owned(),
+            address: "https://user:password@example.test".to_owned(),
+            port: 443,
+            is_public: false,
+        });
+        assert_eq!(
+            validate_runtime_operation_observation(&request(), &response),
+            Err(RuntimeProviderError::InvalidResponse)
+        );
+    }
+
+    #[test]
+    fn accepts_ip_and_dns_endpoint_addresses() {
+        let mut response = observation();
+        response.endpoints = vec![
+            RuntimeEndpoint {
+                name: "api".to_owned(),
+                protocol: "https".to_owned(),
+                address: "2001:db8::1".to_owned(),
+                port: 443,
+                is_public: false,
+            },
+            RuntimeEndpoint {
+                name: "metrics".to_owned(),
+                protocol: "http".to_owned(),
+                address: "metrics.internal.example".to_owned(),
+                port: 9090,
+                is_public: false,
+            },
+        ];
+        assert_eq!(
+            validate_runtime_operation_observation(&request(), &response),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn accepts_bounded_numeric_runtime_metrics() {
+        let mut response = observation();
+        response.metrics = serde_json::json!({ "cpu_millis": 250, "memory_bytes": 1024 });
+        assert_eq!(
+            validate_runtime_operation_observation(&request(), &response),
+            Ok(())
         );
     }
 }

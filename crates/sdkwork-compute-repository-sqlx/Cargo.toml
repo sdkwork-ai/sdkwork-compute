@@ -11,6 +11,7 @@ thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 sdkwork-compute-service = { workspace = true }
+sdkwork-database-id = { workspace = true }
 async-trait = { workspace = true }
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "json", "macros"] }
 

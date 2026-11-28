@@ -5,24 +5,35 @@
     {
       "table_name": "compute_node",
       "owner": "sdkwork-runtime-platform",
+      "write_owner": "sdkwork-compute-repository-sqlx",
       "compliance_level": "L2",
       "lifecycle_status": "active"
     },
     {
       "table_name": "compute_offering",
       "owner": "sdkwork-runtime-platform",
+      "write_owner": "sdkwork-compute-repository-sqlx",
       "compliance_level": "L2",
       "lifecycle_status": "active"
     },
     {
       "table_name": "compute_instance",
       "owner": "sdkwork-runtime-platform",
+      "write_owner": "sdkwork-compute-repository-sqlx",
       "compliance_level": "L2",
       "lifecycle_status": "active"
     },
     {
       "table_name": "compute_allocation",
       "owner": "sdkwork-runtime-platform",
+      "write_owner": "sdkwork-compute-repository-sqlx",
+      "compliance_level": "L2",
+      "lifecycle_status": "active"
+    },
+    {
+      "table_name": "compute_runtime_operation_task",
+      "owner": "sdkwork-runtime-platform",
+      "write_owner": "sdkwork-compute-repository-sqlx",
       "compliance_level": "L2",
       "lifecycle_status": "active"
     }

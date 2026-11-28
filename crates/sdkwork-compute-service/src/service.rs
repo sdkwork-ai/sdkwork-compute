@@ -3,8 +3,11 @@
 use std::sync::Arc;
 
 use crate::error::ComputeRepositoryError;
+use crate::lifecycle_task::RuntimeOperationTask;
 use crate::model::{ComputeAllocation, ComputeInstance, ComputeNode};
+use crate::provisioning::{ComputeProvisionRequest, ComputeProvisionedResources};
 use crate::repository::ComputeRepository;
+use crate::runtime_provider::{validate_runtime_operation_request, RuntimeOperationRequest};
 
 /// High-level compute service operating over a [`ComputeRepository`] port.
 /// Test/lightweight deployments inject [`InMemoryComputeRepository`];
@@ -47,6 +50,47 @@ impl ComputeService {
         instance: ComputeInstance,
     ) -> Result<(), ComputeRepositoryError> {
         self.repo.upsert_instance(instance).await
+    }
+
+    /// Atomically selects capacity, reserves an instance/allocation, and queues
+    /// the Compute-owned provider Create operation.
+    pub async fn provision(
+        &self,
+        request: ComputeProvisionRequest,
+    ) -> Result<ComputeProvisionedResources, ComputeRepositoryError> {
+        request
+            .validate()
+            .map_err(|_| ComputeRepositoryError::InvalidRuntimeOperation)?;
+        self.repo.provision(request).await
+    }
+
+    /// Persists an authorized provider operation before a worker can execute it.
+    /// Repeating the same operation and idempotency identity returns its current
+    /// durable task state. Reusing either identity for different request content
+    /// is rejected by the repository.
+    ///
+    /// # Errors
+    ///
+    /// Returns `InvalidRuntimeOperation` for malformed identity/deadline
+    /// context and `IdempotencyConflict` for an operation identity conflict.
+    pub async fn enqueue_runtime_operation(
+        &self,
+        request: RuntimeOperationRequest,
+    ) -> Result<RuntimeOperationTask, ComputeRepositoryError> {
+        validate_runtime_operation_request(&request)
+            .map_err(|_| ComputeRepositoryError::InvalidRuntimeOperation)?;
+        self.repo.enqueue_runtime_operation(request).await
+    }
+
+    /// Reads a tenant-scoped durable runtime operation.
+    pub async fn get_runtime_operation(
+        &self,
+        tenant_id: &str,
+        operation_id: &str,
+    ) -> Result<Option<RuntimeOperationTask>, ComputeRepositoryError> {
+        self.repo
+            .get_runtime_operation(tenant_id, operation_id)
+            .await
     }
 
     pub async fn get_instance(
@@ -109,7 +153,12 @@ mod tests {
     #![allow(clippy::expect_used, clippy::unwrap_used)]
 
     use super::*;
+    use crate::lifecycle_task::RuntimeOperationTaskState;
     use crate::repository::InMemoryComputeRepository;
+    use crate::runtime_provider::{
+        RuntimeObservedState, RuntimeOperationObservation, RuntimeOperationOutcome,
+        RuntimeProviderError,
+    };
 
     fn make_node(tenant: &str, id: &str, status: &str) -> ComputeNode {
         ComputeNode {
@@ -154,6 +203,246 @@ mod tests {
             created_at: "2026-10-01T00:00:00Z".to_string(),
             updated_at: "2026-10-01T00:00:00Z".to_string(),
         }
+    }
+
+    fn make_provision_request(operation_id: &str, tenant_id: &str) -> ComputeProvisionRequest {
+        ComputeProvisionRequest {
+            tenant_id: tenant_id.to_owned(),
+            subject_id: format!("subject-{tenant_id}"),
+            project_id: Some("project-1".to_owned()),
+            correlation_id: format!("trace-{operation_id}"),
+            task_id: format!("task-{operation_id}"),
+            operation_id: operation_id.to_owned(),
+            idempotency_key: format!("idempotency-{operation_id}"),
+            instance_id: format!("instance-{operation_id}"),
+            allocation_id: format!("allocation-{operation_id}"),
+            consumer_domain: "custom".to_owned(),
+            consumer_ref: format!("deployment-{operation_id}"),
+            purpose: "custom".to_owned(),
+            provider_type: "docker".to_owned(),
+            node_id: None,
+            node_kind: Some("docker".to_owned()),
+            region: None,
+            assurance_level: "container".to_owned(),
+            requested_target: Some("in_process".to_owned()),
+            vcpu: 2,
+            memory_mb: 512,
+            disk_mb: 1024,
+            image: format!("registry.example/app@sha256:{}", "a".repeat(64)),
+            command: vec!["serve".to_owned()],
+            labels: std::collections::BTreeMap::new(),
+            deadline_unix_ms: 1_888_000_000_000,
+            lease_expires_at: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn provisioning_selects_capacity_and_enqueues_create_task() {
+        let service = ComputeService::new(Arc::new(InMemoryComputeRepository::new()));
+        service
+            .register_node(make_node("10", "node.1", "active"))
+            .await
+            .expect("node registration succeeds");
+
+        let request = make_provision_request("operation-provision", "10");
+        let provisioned = service
+            .provision(request.clone())
+            .await
+            .expect("provision succeeds");
+        assert_eq!(provisioned.instance.state, "provisioning");
+        assert_eq!(provisioned.instance.node_id.as_deref(), Some("node.1"));
+        assert_eq!(provisioned.allocation.allocation_state, "allocating");
+        assert_eq!(
+            provisioned.runtime_task.state,
+            RuntimeOperationTaskState::Queued
+        );
+        assert_eq!(
+            provisioned.runtime_task.request.instance_id,
+            request.instance_id
+        );
+        assert_eq!(
+            provisioned.runtime_task.request.context.task_id,
+            request.task_id
+        );
+        let crate::runtime_provider::RuntimeOperation::Create(spec) =
+            &provisioned.runtime_task.request.operation
+        else {
+            panic!("provisioning must enqueue a Create operation");
+        };
+        assert!(spec.disk_bytes.is_none());
+
+        let replay = service
+            .provision(request)
+            .await
+            .expect("idempotent replay succeeds");
+        assert_eq!(replay, provisioned);
+    }
+
+    #[tokio::test]
+    async fn provisioning_rejects_capacity_and_cross_tenant_access() {
+        let repo = Arc::new(InMemoryComputeRepository::new());
+        let service = ComputeService::new(Arc::clone(&repo) as Arc<dyn ComputeRepository>);
+        let mut node = make_node("10", "node.1", "active");
+        node.max_units = 1;
+        service
+            .register_node(node)
+            .await
+            .expect("node registration succeeds");
+        service
+            .provision(make_provision_request("operation-first", "10"))
+            .await
+            .expect("first provisioning succeeds");
+
+        assert!(matches!(
+            service
+                .provision(make_provision_request("operation-second", "10"))
+                .await,
+            Err(ComputeRepositoryError::NoCapacity)
+        ));
+        assert!(matches!(
+            service
+                .provision(make_provision_request("operation-other-tenant", "20"))
+                .await,
+            Err(ComputeRepositoryError::NoCapacity)
+        ));
+    }
+
+    #[tokio::test]
+    async fn provisioning_uses_platform_shared_nodes_but_rejects_duplicate_consumer() {
+        let repo = Arc::new(InMemoryComputeRepository::new());
+        let service = ComputeService::new(Arc::clone(&repo) as Arc<dyn ComputeRepository>);
+        service
+            .register_node(make_node("0", "shared-node", "active"))
+            .await
+            .expect("shared node registration succeeds");
+
+        let first = make_provision_request("operation-shared-1", "20");
+        service
+            .provision(first.clone())
+            .await
+            .expect("shared placement succeeds");
+        let mut duplicate = make_provision_request("operation-shared-2", "20");
+        duplicate.consumer_ref = first.consumer_ref;
+        assert!(matches!(
+            service.provision(duplicate).await,
+            Err(ComputeRepositoryError::ProvisioningConflict)
+        ));
+    }
+
+    #[tokio::test]
+    async fn runtime_results_update_provisioned_lifecycle_states() {
+        let repo = Arc::new(InMemoryComputeRepository::new());
+        let service = ComputeService::new(Arc::clone(&repo) as Arc<dyn ComputeRepository>);
+        service
+            .register_node(make_node("10", "node.1", "active"))
+            .await
+            .expect("node registration succeeds");
+
+        let success = service
+            .provision(make_provision_request("operation-success", "10"))
+            .await
+            .expect("provision succeeds");
+        let success_claim = repo
+            .claim_next_runtime_operation("worker-success")
+            .await
+            .expect("claim succeeds")
+            .expect("claim exists");
+        repo.complete_runtime_operation(
+            &success_claim,
+            RuntimeOperationObservation {
+                operation_id: success_claim.request.context.operation_id.clone(),
+                instance_id: success_claim.request.instance_id.clone(),
+                fencing_generation: success_claim.request.context.fencing_generation,
+                provider_instance_id: Some("provider-success".to_owned()),
+                outcome: RuntimeOperationOutcome::Applied,
+                state: RuntimeObservedState::Created,
+                observed_at_unix_ms: 1_888_000_000_001,
+                endpoints: Vec::new(),
+                metrics: serde_json::Value::Null,
+            },
+        )
+        .await
+        .expect("complete succeeds");
+        assert_eq!(
+            service
+                .get_instance("10", &success.instance.instance_id)
+                .await
+                .expect("instance read succeeds")
+                .expect("instance exists")
+                .state,
+            "active"
+        );
+        assert_eq!(
+            service
+                .get_allocation("10", &success.allocation.allocation_id)
+                .await
+                .expect("allocation read succeeds")
+                .expect("allocation exists")
+                .allocation_state,
+            "active"
+        );
+
+        let failure = service
+            .provision(make_provision_request("operation-failure", "10"))
+            .await
+            .expect("second provision succeeds");
+        let failure_claim = repo
+            .claim_next_runtime_operation("worker-failure")
+            .await
+            .expect("claim succeeds")
+            .expect("claim exists");
+        repo.fail_runtime_operation(&failure_claim, RuntimeProviderError::Rejected)
+            .await
+            .expect("failure commit succeeds");
+        assert_eq!(
+            service
+                .get_instance("10", &failure.instance.instance_id)
+                .await
+                .expect("instance read succeeds")
+                .expect("instance exists")
+                .state,
+            "failed"
+        );
+        assert_eq!(
+            service
+                .get_allocation("10", &failure.allocation.allocation_id)
+                .await
+                .expect("allocation read succeeds")
+                .expect("allocation exists")
+                .allocation_state,
+            "failed"
+        );
+
+        let unknown = service
+            .provision(make_provision_request("operation-unknown", "10"))
+            .await
+            .expect("third provision succeeds");
+        let unknown_claim = repo
+            .claim_next_runtime_operation("worker-unknown")
+            .await
+            .expect("claim succeeds")
+            .expect("claim exists");
+        repo.fail_runtime_operation(&unknown_claim, RuntimeProviderError::OutcomeUnknown)
+            .await
+            .expect("unknown outcome commit succeeds");
+        assert_eq!(
+            service
+                .get_instance("10", &unknown.instance.instance_id)
+                .await
+                .expect("instance read succeeds")
+                .expect("instance exists")
+                .state,
+            "provisioning"
+        );
+        assert_eq!(
+            service
+                .get_allocation("10", &unknown.allocation.allocation_id)
+                .await
+                .expect("allocation read succeeds")
+                .expect("allocation exists")
+                .allocation_state,
+            "allocating"
+        );
     }
 
     #[tokio::test]

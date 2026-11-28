@@ -6,13 +6,21 @@
 
 pub mod error;
 pub mod http;
+pub mod lifecycle_task;
 pub mod model;
+pub mod provisioning;
 pub mod repository;
 pub mod runtime_provider;
 pub mod service;
+pub mod worker;
 
 pub use error::ComputeRepositoryError;
+pub use lifecycle_task::{
+    RuntimeOperationTask, RuntimeOperationTaskClaim, RuntimeOperationTaskState,
+    RuntimeOperationWorkerResult,
+};
 pub use model::{ComputeAllocation, ComputeInstance, ComputeNode, ComputeOffering};
+pub use provisioning::{ComputeProvisionRequest, ComputeProvisionedResources};
 pub use repository::{ComputeRepository, InMemoryComputeRepository};
 pub use runtime_provider::{
     validate_runtime_operation_observation, RuntimeEndpoint, RuntimeInstanceSpec,
@@ -21,3 +29,4 @@ pub use runtime_provider::{
     RuntimeOperationRequest, RuntimeProviderError,
 };
 pub use service::ComputeService;
+pub use worker::RuntimeOperationWorker;

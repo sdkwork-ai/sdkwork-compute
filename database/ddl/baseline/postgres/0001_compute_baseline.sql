@@ -238,3 +238,102 @@ CREATE INDEX IF NOT EXISTS idx_compute_allocation_reconcile
 -- Consumer listing: allocations of one consumer work item, current first.
 CREATE INDEX IF NOT EXISTS idx_compute_allocation_consumer
     ON compute_allocation (tenant_id, consumer_domain, consumer_ref, is_current DESC, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS compute_runtime_operation_task (
+    id BIGINT NOT NULL PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    operation_id TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    instance_id TEXT NOT NULL,
+    node_id TEXT NOT NULL,
+    request_json JSONB NOT NULL,
+    state TEXT NOT NULL,
+    observation_json JSONB,
+    failure_code TEXT,
+    failure_operation TEXT,
+    lease_generation BIGINT NOT NULL DEFAULT 0,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    worker_id TEXT,
+    lease_expires_at TIMESTAMPTZ,
+    deadline_at TIMESTAMPTZ NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uk_compute_runtime_operation UNIQUE (tenant_id, operation_id),
+    CONSTRAINT uk_compute_runtime_idempotency UNIQUE (tenant_id, idempotency_key),
+    CONSTRAINT ck_compute_runtime_task_tenant CHECK (char_length(tenant_id) BETWEEN 1 AND 128),
+    CONSTRAINT ck_compute_runtime_task_operation CHECK (char_length(operation_id) BETWEEN 1 AND 256),
+    CONSTRAINT ck_compute_runtime_task_idempotency CHECK (char_length(idempotency_key) BETWEEN 1 AND 256),
+    CONSTRAINT ck_compute_runtime_task_identity CHECK (
+        char_length(task_id) BETWEEN 1 AND 256
+        AND char_length(instance_id) BETWEEN 1 AND 256
+        AND char_length(node_id) BETWEEN 1 AND 256
+    ),
+    CONSTRAINT ck_compute_runtime_task_state CHECK (
+        state IN ('queued', 'running', 'succeeded', 'failed', 'outcome_unknown')
+    ),
+    CONSTRAINT ck_compute_runtime_task_lease CHECK (
+        (state = 'running' AND worker_id IS NOT NULL AND lease_expires_at IS NOT NULL)
+        OR (state <> 'running' AND worker_id IS NULL AND lease_expires_at IS NULL)
+    ),
+    CONSTRAINT ck_compute_runtime_task_worker CHECK (
+        worker_id IS NULL OR char_length(worker_id) BETWEEN 1 AND 128
+    ),
+    CONSTRAINT ck_compute_runtime_task_generation CHECK (lease_generation >= 0 AND attempts >= 0),
+    CONSTRAINT ck_compute_runtime_task_failure CHECK (
+        failure_code IS NULL
+        OR failure_code IN (
+            'unsupported', 'deadline_exceeded_before_execution', 'conflict', 'not_found',
+            'rejected', 'unavailable', 'outcome_unknown', 'invalid_response'
+        )
+    ),
+    CONSTRAINT ck_compute_runtime_task_failure_operation CHECK (
+        failure_operation IS NULL OR failure_operation IN ('create', 'start', 'stop', 'restart', 'delete', 'inspect')
+    ),
+    CONSTRAINT ck_compute_runtime_task_request CHECK (
+        jsonb_typeof(request_json) = 'object'
+        AND jsonb_typeof(request_json -> 'context') = 'object'
+        AND jsonb_typeof(request_json -> 'operation') = 'object'
+        AND request_json ->> 'instanceId' = instance_id
+        AND request_json ->> 'nodeId' = node_id
+        AND request_json ->> 'providerType' IS NOT NULL
+        AND request_json -> 'context' ->> 'tenantId' = tenant_id
+        AND request_json -> 'context' ->> 'taskId' = task_id
+        AND request_json -> 'context' ->> 'operationId' = operation_id
+        AND request_json -> 'context' ->> 'idempotencyKey' = idempotency_key
+    ),
+    CONSTRAINT ck_compute_runtime_task_observation CHECK (
+        observation_json IS NULL OR jsonb_typeof(observation_json) = 'object'
+    ),
+    CONSTRAINT ck_compute_runtime_task_terminal_evidence CHECK (
+        (state = 'queued' AND observation_json IS NULL AND failure_code IS NULL)
+        OR (state = 'running' AND observation_json IS NULL AND failure_code IS NULL)
+        OR (state = 'succeeded' AND observation_json IS NOT NULL AND failure_code IS NULL)
+        OR (state IN ('failed', 'outcome_unknown') AND observation_json IS NULL AND failure_code IS NOT NULL)
+    ),
+    CONSTRAINT ck_compute_runtime_unsupported_operation CHECK (
+        failure_code <> 'unsupported' OR failure_operation IS NOT NULL
+    ),
+    CONSTRAINT fk_compute_runtime_task_instance FOREIGN KEY (tenant_id, instance_id)
+        REFERENCES compute_instance (tenant_id, compute_instance_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_compute_runtime_task_claim
+    ON compute_runtime_operation_task (created_at, tenant_id, operation_id)
+    WHERE state = 'queued';
+
+CREATE INDEX IF NOT EXISTS idx_compute_runtime_task_deadline
+    ON compute_runtime_operation_task (deadline_at, tenant_id, operation_id)
+    WHERE state = 'queued';
+
+CREATE INDEX IF NOT EXISTS idx_compute_runtime_task_expired_lease
+    ON compute_runtime_operation_task (lease_expires_at, tenant_id, operation_id)
+    WHERE state = 'running';
+
+CREATE INDEX IF NOT EXISTS idx_compute_runtime_task_tenant_created
+    ON compute_runtime_operation_task (tenant_id, created_at DESC, operation_id DESC);
+
+COMMENT ON TABLE compute_runtime_operation_task IS 'Compute-owned durable runtime operation command, idempotency record, lease/fencing generation, and correlated provider result';
+COMMENT ON COLUMN compute_runtime_operation_task.request_json IS 'Immutable authorized RuntimeOperationRequest; secrets and credentials are forbidden';
+COMMENT ON COLUMN compute_runtime_operation_task.observation_json IS 'Correlated sanitized provider observation committed by the current worker lease';
+COMMENT ON COLUMN compute_runtime_operation_task.lease_generation IS 'Monotonic worker lease fencing generation, separate from allocation fencing';

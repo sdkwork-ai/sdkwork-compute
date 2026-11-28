@@ -42,15 +42,19 @@ pnpm db:plan
   project, correlation, task, operation, idempotency, fencing, deadline, node,
   and provider selection context. Adapters must not derive trusted identity
   from raw headers or provider configuration.
-- The runtime provider port is an execution contract only. It does not imply
-  that Compute currently has durable lifecycle tasks, idempotency storage,
-  leases, desired-versus-observed persistence, task fencing/CAS, or a
-  production tenant lifecycle API. Do not expose lifecycle commands until
-  those controls and framework-resolved request context are implemented.
+- The runtime provider port is an execution contract only. The current
+  authenticated internal route exposes Compute-owned provisioning and
+  tenant-scoped runtime-operation lookup through an injected
+  `ComputeRequestAuthenticator`. It does not yet provide resource-pool quota
+  policy, a separate desired-versus-observed model, or a standalone worker
+  process composition. Do not add lifecycle commands that bypass the
+  authenticated route or the durable task lease/fencing contract.
 - Consumers must not duplicate node/instance state; they persist
   allocation/instance references only.
-- Phase status: node/offering/instance/allocation domain and PostgreSQL
-  idempotent upsert/reconciliation paths are implemented. Durable lifecycle
-  task persistence, scheduler reservation, fencing/CAS task commits, worker
-  composition, and authenticated public lifecycle routes remain the next
-  increments (ADR roadmap phases 1-2).
+- Phase status: node/offering/instance/allocation domain, PostgreSQL
+  idempotent writes, atomic capacity-aware provisioning, durable runtime
+  operation enqueue/claim/result evidence, worker lease fencing, provider
+  execution composition, authenticated provisioning, and scoped runtime-task
+  lookup are implemented. Resource-pool quota policy, desired/observed state
+  reconciliation, standalone worker process composition, and full public API
+  gateway integration remain the next increments (ADR roadmap phases 1-2).

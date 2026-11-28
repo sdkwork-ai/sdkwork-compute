@@ -7,12 +7,24 @@ pub mod allocation;
 pub mod instance;
 pub mod node;
 pub mod port;
+pub mod provisioning;
+pub mod runtime_operation;
 
 use sqlx::PgPool;
 
 /// Errors from the compute PostgreSQL repository.
 #[derive(Debug, thiserror::Error)]
 pub enum ComputeRepositoryError {
+    #[error("runtime operation idempotency conflict")]
+    IdempotencyConflict,
+    #[error("runtime operation request is invalid")]
+    InvalidRuntimeOperation,
+    #[error("runtime operation data is invalid")]
+    InvalidRuntimeOperationData(String),
+    #[error("runtime operation data could not be serialized")]
+    SerializationFailure(String),
+    #[error("runtime operation ID provider failed")]
+    IdProviderFailure(String),
     #[error("compute node not found: {0}")]
     NodeNotFound(String),
     #[error("compute instance not found: {0}")]

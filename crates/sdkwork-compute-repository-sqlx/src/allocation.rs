@@ -24,8 +24,8 @@ pub struct ComputeAllocationRow {
     pub updated_at: String,
 }
 
-const ALLOCATION_COLUMNS: &str = "tenant_id, allocation_id, consumer_domain, consumer_ref, instance_id, node_id, requested_target, effective_target, allocation_state, lease_owner, lease_expires_at::text AS lease_expires_at, fencing_generation, is_current, version, created_at::text AS created_at, updated_at::text AS updated_at";
-const UPSERT_ALLOCATION_SQL: &str = "INSERT INTO compute_allocation (tenant_id, allocation_id, consumer_domain, consumer_ref, instance_id, node_id, requested_target, effective_target, allocation_state, lease_owner, lease_expires_at, fencing_generation, is_current, version, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::timestamptz, $12, $13, 0, now(), now()) ON CONFLICT (tenant_id, allocation_id) DO UPDATE SET consumer_domain = EXCLUDED.consumer_domain, consumer_ref = EXCLUDED.consumer_ref, instance_id = EXCLUDED.instance_id, node_id = EXCLUDED.node_id, requested_target = EXCLUDED.requested_target, effective_target = EXCLUDED.effective_target, allocation_state = EXCLUDED.allocation_state, lease_owner = EXCLUDED.lease_owner, lease_expires_at = EXCLUDED.lease_expires_at, fencing_generation = EXCLUDED.fencing_generation, is_current = EXCLUDED.is_current, version = compute_allocation.version + 1, updated_at = now() WHERE EXCLUDED.fencing_generation >= compute_allocation.fencing_generation";
+const ALLOCATION_COLUMNS: &str = "tenant_id, compute_allocation_id AS allocation_id, consumer_domain, consumer_ref, compute_instance_id AS instance_id, compute_node_id AS node_id, requested_target, effective_target, allocation_state, lease_owner, lease_expires_at::text AS lease_expires_at, fencing_generation, is_current, version, created_at::text AS created_at, updated_at::text AS updated_at";
+const UPSERT_ALLOCATION_SQL: &str = "INSERT INTO compute_allocation (tenant_id, compute_allocation_id, consumer_domain, consumer_ref, compute_instance_id, compute_node_id, requested_target, effective_target, allocation_state, lease_owner, lease_expires_at, fencing_generation, is_current, version, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::timestamptz, $12, $13, 0, now(), now()) ON CONFLICT (tenant_id, compute_allocation_id) DO UPDATE SET consumer_domain = EXCLUDED.consumer_domain, consumer_ref = EXCLUDED.consumer_ref, compute_instance_id = EXCLUDED.compute_instance_id, compute_node_id = EXCLUDED.compute_node_id, requested_target = EXCLUDED.requested_target, effective_target = EXCLUDED.effective_target, allocation_state = EXCLUDED.allocation_state, lease_owner = EXCLUDED.lease_owner, lease_expires_at = EXCLUDED.lease_expires_at, fencing_generation = EXCLUDED.fencing_generation, is_current = EXCLUDED.is_current, version = compute_allocation.version + 1, updated_at = now() WHERE EXCLUDED.fencing_generation >= compute_allocation.fencing_generation";
 
 #[allow(clippy::too_many_arguments)]
 pub async fn insert_allocation(
@@ -102,7 +102,7 @@ pub async fn get_allocation(
     allocation_id: &str,
 ) -> RepoResult<Option<ComputeAllocationRow>> {
     let query = format!(
-        "SELECT {ALLOCATION_COLUMNS} FROM compute_allocation WHERE tenant_id = $1 AND allocation_id = $2"
+        "SELECT {ALLOCATION_COLUMNS} FROM compute_allocation WHERE tenant_id = $1 AND compute_allocation_id = $2"
     );
     let row = sqlx::query_as::<_, ComputeAllocationRow>(&query)
         .bind(tenant_id)
@@ -120,7 +120,7 @@ pub async fn transition_allocation_state(
     expected_version: i64,
 ) -> RepoResult<bool> {
     let result = sqlx::query(
-        "UPDATE compute_allocation SET allocation_state = $3, version = version + 1, updated_at = now() WHERE tenant_id = $1 AND allocation_id = $2 AND version = $4",
+        "UPDATE compute_allocation SET allocation_state = $3, version = version + 1, updated_at = now() WHERE tenant_id = $1 AND compute_allocation_id = $2 AND version = $4",
     )
     .bind(tenant_id)
     .bind(allocation_id)

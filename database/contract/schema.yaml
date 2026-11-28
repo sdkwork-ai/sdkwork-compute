@@ -8,7 +8,7 @@ compliance_level: L2
 engines:
   - postgres
 table_prefix: compute_
-write_owner: sdkwork-intelligence-compute-repository-sqlx
+write_owner: sdkwork-compute-repository-sqlx
 tables:
   - name: compute_node
     profile: operational_state
@@ -19,7 +19,7 @@ tables:
     profile: reference_data
     lifecycle_status: active
     owner: sdkwork-runtime-platform
-    description: Rentable compute offering (SKU): resource shape, isolation assurance level and metering basis.
+    description: "Rentable compute offering (SKU): resource shape, isolation assurance level and metering basis."
   - name: compute_instance
     profile: tenant_entity
     lifecycle_status: active
@@ -30,3 +30,8 @@ tables:
     lifecycle_status: active
     owner: sdkwork-runtime-platform
     description: On-demand allocation binding a consumer work item to a node/instance with lifecycle state, lease evidence and fencing generation.
+  - name: compute_runtime_operation_task
+    profile: operational_state
+    lifecycle_status: active
+    owner: sdkwork-runtime-platform
+    description: Durable idempotent runtime operation, worker lease/fencing, and correlated provider result owned by Compute.

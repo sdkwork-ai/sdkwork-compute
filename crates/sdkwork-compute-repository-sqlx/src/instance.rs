@@ -29,7 +29,7 @@ pub struct ComputeInstanceRow {
     pub deleted_at: Option<String>,
 }
 
-const INSTANCE_COLUMNS: &str = "tenant_id, compute_instance_id AS instance_id, owned_by, purpose, compute_offering_id AS offering_id, compute_node_id AS node_id, vcpu, memory_mb, disk_mb, assurance_level, state, expires_at::text AS expires_at, renewed_until::text AS renewed_until, endpoints::text AS endpoints, metrics::text AS metrics, workspace_ref, last_failure, version, created_at::text AS created_at, updated_at::text AS updated_at, deleted_at::text AS deleted_at";
+const INSTANCE_COLUMNS: &str = "tenant_id, compute_instance_id AS instance_id, owned_by, purpose, compute_offering_id AS offering_id, compute_node_id AS node_id, vcpu, memory_mb, disk_mb, assurance_level, state, expires_at::text AS expires_at, renewed_until::text AS renewed_until, endpoints, metrics, workspace_ref, last_failure, version, created_at::text AS created_at, updated_at::text AS updated_at, deleted_at::text AS deleted_at";
 const INSTANCE_KEY_FILTER: &str =
     "tenant_id = $1 AND compute_instance_id = $2 AND deleted_at IS NULL";
 const INSERT_INSTANCE_SQL: &str = "INSERT INTO compute_instance (tenant_id, compute_instance_id, owned_by, purpose, compute_offering_id, vcpu, memory_mb, disk_mb, assurance_level, state, version, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'requested', 0, now(), now())";

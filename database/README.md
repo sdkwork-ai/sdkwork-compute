@@ -15,6 +15,7 @@ ADR-20261004):
 compute_node (inventory) -- hosts compute_instance (rented units)
 compute_offering (SKU)        |
 compute_allocation (consumer binding: agents / sandbox / webserver)
+compute_runtime_operation_task (Compute-owned provider command, lease, and observation)
 ```
 
 Consumers (agents, sandbox, webserver) persist only allocation/instance
@@ -25,7 +26,7 @@ references; node and instance state lives here.
 The module uses `baselineStrategy: baseline-plus-migrations`:
 
 1. **Baseline** — `database/ddl/baseline/postgres/0001_compute_baseline.sql` is the
-   authoritative greenfield DDL snapshot for the 4-table schema.
+   authoritative greenfield DDL snapshot for the 5-table schema.
 2. **Migrations** — `database/migrations/postgres/` carries ordered, idempotent
    post-baseline changes for already-initialized environments. `autoMigrate` is
    disabled; release workflows run `pnpm db:migrate` explicitly.
@@ -34,7 +35,7 @@ The module uses `baselineStrategy: baseline-plus-migrations`:
 ## Engine And Lifecycle
 
 PostgreSQL only. `baseline-plus-migrations`: the `0.1.0` baseline holds the
-complete 4-table schema; `migrations/` is reserved for post-GA changes.
+complete 5-table schema; `migrations/` is reserved for post-GA changes.
 `autoMigrate` is disabled; release workflows run `db:migrate` explicitly.
 
 ## Verification

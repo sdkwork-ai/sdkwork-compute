@@ -10,21 +10,39 @@ use std::sync::Arc;
 use sdkwork_compute_service::model::{
     ComputeAllocation, ComputeInstance, ComputeNode, ComputeOffering,
 };
-use sdkwork_compute_service::{ComputeRepository, ComputeRepositoryError};
+use sdkwork_compute_service::{
+    ComputeProvisionRequest, ComputeProvisionedResources, ComputeRepository, ComputeRepositoryError,
+};
+use sdkwork_database_id::IdGenerator;
 
 use crate::allocation;
 use crate::instance;
 use crate::node;
+use crate::provisioning;
+use crate::runtime_operation;
 
 /// PostgreSQL implementation of the compute repository port.
 #[derive(Clone)]
 pub struct PgComputeRepository {
     pool: Arc<PgPool>,
+    id_generator: Option<Arc<dyn IdGenerator>>,
 }
 
 impl PgComputeRepository {
     pub fn new(pool: Arc<PgPool>) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            id_generator: None,
+        }
+    }
+
+    /// Constructs the repository with the approved SDKWORK ID provider for task rows.
+    #[must_use]
+    pub fn with_id_generator(pool: Arc<PgPool>, id_generator: Arc<dyn IdGenerator>) -> Self {
+        Self {
+            pool,
+            id_generator: Some(id_generator),
+        }
     }
 }
 
@@ -58,7 +76,7 @@ fn row_to_node(row: node::ComputeNodeRow) -> Result<ComputeNode, ComputeReposito
     })
 }
 
-fn row_to_instance(
+pub(crate) fn row_to_instance(
     row: instance::ComputeInstanceRow,
 ) -> Result<ComputeInstance, ComputeRepositoryError> {
     let endpoints = serde_json::from_value::<Vec<serde_json::Value>>(row.endpoints.clone())
@@ -88,7 +106,7 @@ fn row_to_instance(
     })
 }
 
-fn row_to_allocation(
+pub(crate) fn row_to_allocation(
     row: allocation::ComputeAllocationRow,
 ) -> Result<ComputeAllocation, ComputeRepositoryError> {
     let effective_target = row.effective_target.ok_or_else(|| {
@@ -119,6 +137,17 @@ fn row_to_allocation(
 
 #[async_trait]
 impl ComputeRepository for PgComputeRepository {
+    async fn provision(
+        &self,
+        request: ComputeProvisionRequest,
+    ) -> Result<ComputeProvisionedResources, ComputeRepositoryError> {
+        let id_generator = self
+            .id_generator
+            .as_deref()
+            .ok_or(ComputeRepositoryError::InvalidRuntimeOperation)?;
+        provisioning::provision(&self.pool, id_generator, request).await
+    }
+
     async fn upsert_node(&self, node: ComputeNode) -> Result<(), ComputeRepositoryError> {
         let assurance_capabilities = serde_json::Value::Array(
             node.assurance_capabilities
@@ -342,6 +371,142 @@ impl ComputeRepository for PgComputeRepository {
             .into_iter()
             .map(row_to_allocation)
             .collect::<Result<Vec<_>, _>>()
+    }
+
+    async fn enqueue_runtime_operation(
+        &self,
+        request: sdkwork_compute_service::RuntimeOperationRequest,
+    ) -> Result<sdkwork_compute_service::RuntimeOperationTask, ComputeRepositoryError> {
+        let id_generator = self.id_generator.as_ref().ok_or_else(|| {
+            ComputeRepositoryError::operation_failed(
+                "enqueue_runtime_operation",
+                std::io::Error::other("approved ID provider is not configured"),
+            )
+        })?;
+        runtime_operation::enqueue(&self.pool, id_generator.as_ref(), &request)
+            .await
+            .map_err(map_runtime_operation_error)
+    }
+
+    async fn get_runtime_operation(
+        &self,
+        tenant_id: &str,
+        operation_id: &str,
+    ) -> Result<Option<sdkwork_compute_service::RuntimeOperationTask>, ComputeRepositoryError> {
+        runtime_operation::get(&self.pool, tenant_id, operation_id)
+            .await
+            .map_err(|error| {
+                ComputeRepositoryError::operation_failed("get_runtime_operation", error)
+            })
+    }
+
+    async fn claim_next_runtime_operation(
+        &self,
+        worker_id: &str,
+    ) -> Result<Option<sdkwork_compute_service::RuntimeOperationTaskClaim>, ComputeRepositoryError>
+    {
+        runtime_operation::claim_next(&self.pool, worker_id)
+            .await
+            .map_err(|error| {
+                ComputeRepositoryError::operation_failed("claim_runtime_operation", error)
+            })
+    }
+
+    async fn complete_runtime_operation(
+        &self,
+        claim: &sdkwork_compute_service::RuntimeOperationTaskClaim,
+        observation: sdkwork_compute_service::RuntimeOperationObservation,
+    ) -> Result<bool, ComputeRepositoryError> {
+        runtime_operation::complete(&self.pool, claim, &observation)
+            .await
+            .map_err(|error| {
+                ComputeRepositoryError::operation_failed("complete_runtime_operation", error)
+            })
+    }
+
+    async fn fail_runtime_operation(
+        &self,
+        claim: &sdkwork_compute_service::RuntimeOperationTaskClaim,
+        failure: sdkwork_compute_service::RuntimeProviderError,
+    ) -> Result<bool, ComputeRepositoryError> {
+        runtime_operation::fail(&self.pool, claim, failure)
+            .await
+            .map_err(|error| {
+                ComputeRepositoryError::operation_failed("fail_runtime_operation", error)
+            })
+    }
+}
+
+fn map_runtime_operation_error(
+    error: crate::ComputeRepositoryError,
+) -> sdkwork_compute_service::ComputeRepositoryError {
+    match error {
+        crate::ComputeRepositoryError::InvalidRuntimeOperation => {
+            sdkwork_compute_service::ComputeRepositoryError::InvalidRuntimeOperation
+        }
+        crate::ComputeRepositoryError::IdempotencyConflict => {
+            sdkwork_compute_service::ComputeRepositoryError::IdempotencyConflict
+        }
+        crate::ComputeRepositoryError::InvalidRuntimeOperationData(_) => {
+            sdkwork_compute_service::ComputeRepositoryError::invalid_stored_data(
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "runtime operation data is invalid",
+                ),
+            )
+        }
+        crate::ComputeRepositoryError::SerializationFailure(_) => {
+            sdkwork_compute_service::ComputeRepositoryError::operation_failed(
+                "serialize_runtime_operation_data",
+                std::io::Error::other("runtime operation data could not be serialized"),
+            )
+        }
+        crate::ComputeRepositoryError::IdProviderFailure(_) => {
+            sdkwork_compute_service::ComputeRepositoryError::operation_failed(
+                "generate_runtime_operation_id",
+                std::io::Error::other("approved ID provider failed"),
+            )
+        }
+        other => sdkwork_compute_service::ComputeRepositoryError::operation_failed(
+            "enqueue_runtime_operation",
+            other,
+        ),
+    }
+}
+
+#[cfg(test)]
+mod runtime_operation_error_mapping_tests {
+    use super::map_runtime_operation_error;
+    use sdkwork_compute_service::ComputeRepositoryError as ServiceError;
+
+    #[test]
+    fn preserves_client_error_categories_and_keeps_internal_failures_internal() {
+        assert!(matches!(
+            map_runtime_operation_error(crate::ComputeRepositoryError::InvalidRuntimeOperation),
+            ServiceError::InvalidRuntimeOperation
+        ));
+        assert!(matches!(
+            map_runtime_operation_error(crate::ComputeRepositoryError::IdempotencyConflict),
+            ServiceError::IdempotencyConflict
+        ));
+        assert!(matches!(
+            map_runtime_operation_error(
+                crate::ComputeRepositoryError::InvalidRuntimeOperationData("invalid".to_owned())
+            ),
+            ServiceError::InvalidStoredData(_)
+        ));
+        assert!(matches!(
+            map_runtime_operation_error(crate::ComputeRepositoryError::IdProviderFailure(
+                "private provider detail".to_owned()
+            )),
+            ServiceError::OperationFailed { .. }
+        ));
+        assert!(matches!(
+            map_runtime_operation_error(crate::ComputeRepositoryError::SerializationFailure(
+                "invalid payload detail".to_owned()
+            )),
+            ServiceError::OperationFailed { .. }
+        ));
     }
 }
 
