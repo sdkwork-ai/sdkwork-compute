@@ -15,7 +15,9 @@ use sdkwork_iam_web_adapter::{
 };
 use sdkwork_routes_compute_internal_api::{gateway_mount_business, gateway_route_manifest};
 use sdkwork_web_bootstrap::{ApiAssemblyContribution, ReadinessCheck, ReadinessFuture, WebModule};
-use sdkwork_web_core::{HttpRouteManifest, WebRequestContextResolver};
+use sdkwork_web_core::{
+    HttpRouteManifest, WebAuthLevel, WebRequestContextResolver, WebRequestPrincipal, WebSubjectType,
+};
 use sqlx::PgPool;
 use std::sync::Arc;
 
@@ -117,6 +119,44 @@ impl ComputeRequestAuthenticator for IamComputeAuthenticator {
             project_id: None,
         })
     }
+
+    async fn authenticate_service(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<AuthenticatedComputeCaller, ComputeAuthenticationError> {
+        let ingress = header(headers, "x-sdkwork-ingress-token")
+            .ok_or(ComputeAuthenticationError::Unauthorized)?;
+        let access =
+            header(headers, "access-token").ok_or(ComputeAuthenticationError::Unauthorized)?;
+        let ingress_principal = self
+            .resolver
+            .resolve_api_key(&ingress)
+            .await
+            .map_err(map_iam_error)?;
+        let service_principal = self
+            .resolver
+            .resolve_access_token(&access)
+            .await
+            .map_err(map_iam_error)?;
+        service_caller_from_iam(ingress_principal, service_principal)
+    }
+}
+
+fn service_caller_from_iam(
+    ingress_principal: WebRequestPrincipal,
+    service_principal: WebRequestPrincipal,
+) -> Result<AuthenticatedComputeCaller, ComputeAuthenticationError> {
+    if ingress_principal.auth_level() != WebAuthLevel::ApiKey
+        || service_principal.subject.subject_type != WebSubjectType::Service
+        || ingress_principal.tenant_id() != service_principal.tenant_id()
+    {
+        return Err(ComputeAuthenticationError::Unauthorized);
+    }
+    Ok(AuthenticatedComputeCaller {
+        tenant_id: service_principal.tenant_id().to_owned(),
+        subject_id: service_principal.user_id().to_owned(),
+        project_id: None,
+    })
 }
 
 fn map_iam_error(error: sdkwork_web_core::WebFrameworkError) -> ComputeAuthenticationError {
@@ -161,7 +201,7 @@ mod tests {
     #[test]
     fn route_manifest_matches_the_internal_route_owner() {
         let manifest = route_manifest();
-        assert_eq!(manifest.routes().len(), 2);
+        assert_eq!(manifest.routes().len(), 3);
         assert!(manifest
             .routes()
             .iter()
@@ -185,6 +225,49 @@ mod tests {
 
         assert_eq!(
             authenticator.authenticate(&headers).await,
+            Err(ComputeAuthenticationError::Unauthorized)
+        );
+    }
+
+    #[test]
+    fn service_task_lookup_requires_a_tenant_matched_iam_service_principal() {
+        let ingress = WebRequestPrincipal::builder()
+            .tenant_id("tenant-1")
+            .user_id("service-key")
+            .app_id("sdkwork-compute")
+            .auth_level(WebAuthLevel::ApiKey)
+            .subject_type(WebSubjectType::ApiKey)
+            .build();
+        let service = WebRequestPrincipal::builder()
+            .tenant_id("tenant-1")
+            .user_id("service-account-1")
+            .app_id("sdkwork-compute")
+            .subject_type(WebSubjectType::Service)
+            .build();
+
+        assert_eq!(
+            service_caller_from_iam(ingress.clone(), service.clone()),
+            Ok(AuthenticatedComputeCaller {
+                tenant_id: "tenant-1".to_owned(),
+                subject_id: "service-account-1".to_owned(),
+                project_id: None,
+            })
+        );
+
+        let mut end_user = service;
+        end_user.subject.subject_type = WebSubjectType::User;
+        assert_eq!(
+            service_caller_from_iam(ingress.clone(), end_user),
+            Err(ComputeAuthenticationError::Unauthorized)
+        );
+        let other_tenant = WebRequestPrincipal::builder()
+            .tenant_id("tenant-2")
+            .user_id("service-account-2")
+            .app_id("sdkwork-compute")
+            .subject_type(WebSubjectType::Service)
+            .build();
+        assert_eq!(
+            service_caller_from_iam(ingress, other_tenant),
             Err(ComputeAuthenticationError::Unauthorized)
         );
     }

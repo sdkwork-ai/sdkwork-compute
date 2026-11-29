@@ -25,10 +25,8 @@
     ],
     "configKeys": [
       "SDKWORK_COMPUTE_APPLICATION_PUBLIC_INGRESS_BIND",
-      "SDKWORK_COMPUTE_DATABASE_URL",
-      "SDKWORK_DATABASE_URL",
-      "SDKWORK_COMPUTE_ID_NODE_ID",
-      "SDKWORK_IAM_DATABASE_URL"
+      "SDKWORK_DATABASE_*",
+      "SDKWORK_IAM_*"
     ]
   },
   "verification": {

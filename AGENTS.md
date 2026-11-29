@@ -53,16 +53,20 @@ pnpm db:plan
   persistence, database lifecycle/drift checks, and the database-leased
   Snowflake generator. The standalone gateway owns the Web Framework and
   listener.
-- Current API authentication resolves an IAM ingress API key as the service
-  caller and an IAM `Access-Token` as the end-user caller, requiring matching
-  tenant identity. It never trusts `X-Tenant-Id`. IAM organization scope is not
-  treated as Compute project scope. Project-scoped provisioning fails closed
-  until an authoritative project membership adapter is connected.
-- This API composition does not provide the VM runtime worker's
-  resource-level `ComputeOperationAuthorizer`. Before provider or guest
-  mutation, VM must resolve the active Compute task and target through Compute
-  authority. Do not replace that check with caller headers or tenant/subject/
-  project equality.
+- Provision and end-user task lookup resolve an IAM ingress API key plus an
+  IAM end-user `Access-Token`, requiring matching tenant identity. The
+  service-authorized task query requires the same ingress identity plus an IAM
+  `Access-Token` whose subject type is `Service`, with matching tenant. It never
+  trusts `X-Tenant-Id`. IAM organization scope is not treated as Compute project
+  scope. Project-scoped provisioning fails closed until an authoritative
+  project membership adapter is connected.
+- The service-authorized
+  `/internal/v3/api/compute/runtime-tasks/{taskId}/operations/{operationId}`
+  query resolves the exact task under the IAM-resolved service tenant and
+  requires `compute.runtime.authorize`. VM must compare the persisted request
+  and active state/lease before provider or guest mutation. Do not replace that
+  check with caller headers or tenant/subject/project equality, and do not
+  connect VM directly to Compute PostgreSQL.
 - The current Compute API still does not provide a resource-pool entity,
   desired-versus-observed reconciliation API, or a standalone worker process.
   Do not add lifecycle commands that bypass the durable task lease/fencing

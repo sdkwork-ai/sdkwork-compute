@@ -20,6 +20,13 @@ const ROUTES: &[HttpRoute] = &[
         "compute.runtimeOperations.retrieve",
     )
     .with_required_permission("compute.runtime.read"),
+    HttpRoute::ingress_token(
+        HttpMethod::Get,
+        "/internal/v3/api/compute/runtime-tasks/{taskId}/operations/{operationId}",
+        "compute",
+        "compute.runtimeTasks.authorizeOperation",
+    )
+    .with_required_permission("compute.runtime.authorize"),
 ];
 
 /// Business router mounted by the Compute API assembly.
@@ -44,7 +51,7 @@ mod tests {
     #[test]
     fn route_manifest_requires_internal_ingress_credentials() {
         let manifest = gateway_route_manifest();
-        assert_eq!(manifest.routes().len(), 2);
+        assert_eq!(manifest.routes().len(), 3);
         assert!(manifest
             .routes()
             .iter()

@@ -54,6 +54,15 @@ pub trait ComputeRequestAuthenticator: Send + Sync {
         &self,
         headers: &HeaderMap,
     ) -> Result<AuthenticatedComputeCaller, ComputeAuthenticationError>;
+
+    /// Authenticates a service principal for cross-service task queries.
+    /// Implementations deny this by default until they can prove service type.
+    async fn authenticate_service(
+        &self,
+        _headers: &HeaderMap,
+    ) -> Result<AuthenticatedComputeCaller, ComputeAuthenticationError> {
+        Err(ComputeAuthenticationError::Unauthorized)
+    }
 }
 
 /// State for the authenticated Compute command/query routes.
@@ -527,6 +536,24 @@ async fn authenticate_caller(
         .authenticate(headers)
         .await
         .map_err(authentication_error)?;
+    validate_caller(caller)
+}
+
+async fn authenticate_service_caller(
+    state: &AuthenticatedComputeHttpState,
+    headers: &HeaderMap,
+) -> Result<AuthenticatedComputeCaller, ApiProblem> {
+    let caller = state
+        .authenticator
+        .authenticate_service(headers)
+        .await
+        .map_err(authentication_error)?;
+    validate_caller(caller)
+}
+
+fn validate_caller(
+    caller: AuthenticatedComputeCaller,
+) -> Result<AuthenticatedComputeCaller, ApiProblem> {
     if caller.tenant_id.trim().is_empty()
         || caller.subject_id.trim().is_empty()
         || caller.tenant_id.len() > 128
@@ -665,7 +692,7 @@ async fn get_service_authorized_runtime_operation(
     Path((task_id, operation_id)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Response {
-    let caller = match authenticate_caller(&state, &headers).await {
+    let caller = match authenticate_service_caller(&state, &headers).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -766,6 +793,24 @@ mod tests {
                 tenant_id: "10".to_owned(),
                 subject_id: "subject-10".to_owned(),
                 project_id: Some("project-1".to_owned()),
+            })
+        }
+
+        async fn authenticate_service(
+            &self,
+            headers: &HeaderMap,
+        ) -> Result<AuthenticatedComputeCaller, ComputeAuthenticationError> {
+            if headers
+                .get("authorization")
+                .and_then(|value| value.to_str().ok())
+                != Some("Bearer test-token")
+            {
+                return Err(ComputeAuthenticationError::Unauthorized);
+            }
+            Ok(AuthenticatedComputeCaller {
+                tenant_id: "10".to_owned(),
+                subject_id: "service-10".to_owned(),
+                project_id: None,
             })
         }
     }
@@ -1026,6 +1071,32 @@ mod tests {
         assert_eq!(response.status(), StatusCode::ACCEPTED);
         let payload = to_bytes(response).await;
         assert_eq!(payload["data"]["item"]["instance"]["state"], "provisioning");
+
+        let request = Request::builder()
+            .method("GET")
+            .uri("/internal/v3/api/compute/runtime-tasks/task-auth/operations/operation-auth")
+            .header("authorization", "Bearer test-token")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let authorized_task = to_bytes(response).await["data"]["item"].clone();
+        assert_eq!(authorized_task["taskId"], "task-auth");
+        assert_eq!(authorized_task["operationId"], "operation-auth");
+        assert_eq!(authorized_task["state"], "queued");
+        assert_eq!(
+            authorized_task["request"]["context"]["subjectId"],
+            "subject-10"
+        );
+
+        let request = Request::builder()
+            .method("GET")
+            .uri("/internal/v3/api/compute/runtime-tasks/task-other/operations/operation-auth")
+            .header("authorization", "Bearer test-token")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
 
         service
             .configure_resource_quota(crate::ComputeResourceQuota {

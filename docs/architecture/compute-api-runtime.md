@@ -27,19 +27,38 @@ listener. `sdkwork-api-compute-assembly` pairs the authenticated Compute routes
 with the IAM resolver and complete route manifest. The standalone gateway owns
 the Web Framework pipeline, process routes, listener, and graceful shutdown.
 
-The current internal HTTP surface exposes authenticated provisioning and
-runtime-operation lookup. An IAM ingress API key authenticates the service
-caller and is checked against the Compute route permissions. An IAM
-`Access-Token` independently resolves the end-user tenant and subject. The
-tenant identities must match. `X-Tenant-Id` is not an identity source.
+The internal HTTP surface exposes authenticated provisioning, end-user
+runtime-operation lookup, and service-authorized task lookup. An IAM ingress
+API key authenticates the service caller and is checked against the Compute
+route permissions. An IAM `Access-Token` independently resolves the caller
+tenant and subject. The tenant identities must match. `X-Tenant-Id` is not an
+identity source.
+
+The task authorization query is narrower than the end-user routes. It requires
+an IAM ingress API key plus an IAM `Access-Token` whose resolved subject type is
+`Service`, and both credentials must resolve to the same tenant. End-user
+credentials cannot call this cross-service task query.
+
+VM service hosts query a Compute task through
+`GET /internal/v3/api/compute/runtime-tasks/{taskId}/operations/{operationId}`.
+The request carries `X-SDKWork-Ingress-Token` and an IAM service-principal
+`Access-Token` whose resolved subject type must be `Service`. Both credentials
+must resolve to the same tenant, which scopes task and operation lookup,
+and the ingress principal must have `compute.runtime.authorize`. Compute
+returns the standard `SdkWorkApiResponse` envelope with the exact persisted
+`RuntimeOperationTask`, including its original request, tenant, task and
+operation IDs, state, observation/failure, task lease generation, worker ID,
+attempt count, and lease expiry. A mismatched task ID is returned as not found.
+The original end-user credential is not required for this service query. VM
+must compare the persisted request and task state/lease before mutation and
+must not connect directly to Compute PostgreSQL.
 
 The current IAM request context does not resolve Compute project membership.
-The HTTP authenticator therefore supplies no project scope, and the existing
+The HTTP authenticator therefore supplies no project scope, and the user-scoped
 handler rejects a project-scoped request. A project-authority adapter must be
-added before project-scoped API provisioning is enabled. This ingress contract
-does not replace the VM service host's resource-level `ComputeOperationAuthorizer`,
-which must resolve the active Compute task and selected target before runtime
-mutation.
+added before project-scoped API provisioning is enabled. The VM service host's
+`ComputeOperationAuthorizer` uses the service task lookup to resolve the
+authoritative operation before runtime mutation.
 
 ## Database Lifecycle
 

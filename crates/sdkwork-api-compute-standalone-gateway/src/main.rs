@@ -19,12 +19,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let bind_address = std::env::var("SDKWORK_COMPUTE_APPLICATION_PUBLIC_INGRESS_BIND")
         .unwrap_or_else(|_| "127.0.0.1:3910".to_owned());
-    let assembly = assemble_api_router()
+    let assembly = assemble_api_router().await.map_err(std::io::Error::other)?;
+    let app = build_router(assembly)
         .await
         .map_err(std::io::Error::other)?;
-    let app = build_router(assembly).await.map_err(std::io::Error::other)?;
-    let listener = tokio::net::TcpListener::bind(&bind_address)
-        .await?;
+    let listener = tokio::net::TcpListener::bind(&bind_address).await?;
     tracing::info!(%bind_address, "sdkwork-api-compute-standalone-gateway listening");
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
@@ -37,7 +36,10 @@ async fn shutdown_signal() {
     #[cfg(unix)]
     let terminate = async {
         match signal::unix::signal(signal::unix::SignalKind::terminate()) {
-            Ok(mut stream) => stream.recv().await,
+            Ok(mut stream) => {
+                stream.recv().await;
+                Ok(())
+            }
             Err(error) => Err(error),
         }
     };
