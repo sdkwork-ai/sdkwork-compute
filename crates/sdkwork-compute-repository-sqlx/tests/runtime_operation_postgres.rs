@@ -318,8 +318,10 @@ async fn postgres_quota_enforcement_serializes_project_and_tenant_reservations()
         .await
         .expect("configure project quota");
 
-    let first_request = provision_request("quota-race-1");
-    let second_request = provision_request("quota-race-2");
+    let mut first_request = provision_request("quota-race-1");
+    first_request.node_id = Some("node-quota".to_owned());
+    let mut second_request = provision_request("quota-race-2");
+    second_request.node_id = Some("node-quota".to_owned());
     let (first_result, second_result) = tokio::join!(
         service.provision(first_request.clone()),
         service.provision(second_request.clone()),
@@ -346,6 +348,7 @@ async fn postgres_quota_enforcement_serializes_project_and_tenant_reservations()
 
     let mut another_project = provision_request("quota-other-project");
     another_project.project_id = Some("project-2".to_owned());
+    another_project.node_id = Some("node-quota".to_owned());
     service
         .provision(another_project)
         .await
@@ -364,6 +367,7 @@ async fn postgres_quota_enforcement_serializes_project_and_tenant_reservations()
 
     let mut tenant_exceeded = provision_request("quota-tenant-exceeded");
     tenant_exceeded.project_id = Some("project-3".to_owned());
+    tenant_exceeded.node_id = Some("node-quota".to_owned());
     assert!(matches!(
         service.provision(tenant_exceeded).await,
         Err(sdkwork_compute_service::ComputeRepositoryError::QuotaExceeded)
