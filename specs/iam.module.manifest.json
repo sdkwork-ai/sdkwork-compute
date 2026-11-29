@@ -1,0 +1,70 @@
+{
+  "schemaVersion": 1,
+  "kind": "sdkwork.iam.module",
+  "moduleId": "compute",
+  "catalogVersion": "1.0.0",
+  "domain": "compute",
+  "owner": "sdkwork-compute",
+  "displayName": "Compute module",
+  "permissions": {
+    "catalog": [
+      {
+        "code": "compute.provision",
+        "name": "Provision Compute instances",
+        "resource": "compute",
+        "action": "provision",
+        "status": "active",
+        "since": "1.0.0",
+        "replacementCode": null
+      },
+      {
+        "code": "compute.runtime.read",
+        "name": "Read Compute runtime operations",
+        "resource": "compute.runtime",
+        "action": "read",
+        "status": "active",
+        "since": "1.0.0",
+        "replacementCode": null
+      },
+      {
+        "code": "compute.runtime.authorize",
+        "name": "Authorize Compute runtime operations",
+        "resource": "compute.runtime",
+        "action": "authorize",
+        "status": "active",
+        "since": "1.0.0",
+        "replacementCode": null
+      },
+      {
+        "code": "compute.workload.authorize",
+        "name": "Authorize VM Guest workload targets",
+        "resource": "compute.workload",
+        "action": "authorize",
+        "status": "active",
+        "since": "1.0.0",
+        "replacementCode": null
+      }
+    ],
+    "openapiAuthorities": []
+  },
+  "roles": {
+    "domainStandardRoles": [],
+    "roleGrantExtensions": [],
+    "roleExclusions": []
+  },
+  "directory": {
+    "organizationTemplates": [],
+    "departmentTemplates": [],
+    "positionTemplates": [],
+    "membershipTemplates": []
+  },
+  "policyConditions": {
+    "supportedAttributes": []
+  },
+  "oauthScopeMappings": [],
+  "dependencies": {
+    "requiresModules": [
+      "iam-kernel"
+    ]
+  }
+}
