@@ -67,6 +67,12 @@ pnpm db:plan
   and active state/lease before provider or guest mutation. Do not replace that
   check with caller headers or tenant/subject/project equality, and do not
   connect VM directly to Compute PostgreSQL.
+- Guest workload execution additionally requires the service-authorized
+  `POST /internal/v3/api/compute/runtime-tasks/{taskId}/operations/{operationId}/authorize-workload`
+  command with `compute.workload.authorize`. It verifies the successful Create
+  target and the current same-tenant active instance/node before VM may mutate
+  the Guest. Package/release authorization remains Deployments-owned and is
+  supplied through its delegated artifact contract.
 - The current Compute API still does not provide a resource-pool entity,
   desired-versus-observed reconciliation API, or a standalone worker process.
   Do not add lifecycle commands that bypass the durable task lease/fencing

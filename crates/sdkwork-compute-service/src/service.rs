@@ -3,11 +3,16 @@
 use std::sync::Arc;
 
 use crate::error::ComputeRepositoryError;
-use crate::lifecycle_task::RuntimeOperationTask;
+use crate::lifecycle_task::{
+    RuntimeOperationTask, RuntimeOperationTaskState, RuntimeWorkloadAuthorizationRequest,
+};
 use crate::model::{ComputeAllocation, ComputeInstance, ComputeNode, ComputeResourceQuota};
 use crate::provisioning::{ComputeProvisionRequest, ComputeProvisionedResources};
 use crate::repository::ComputeRepository;
-use crate::runtime_provider::{validate_runtime_operation_request, RuntimeOperationRequest};
+use crate::runtime_provider::{
+    validate_runtime_operation_request, RuntimeOperation, RuntimeOperationOutcome,
+    RuntimeOperationRequest,
+};
 
 /// High-level compute service operating over a [`ComputeRepository`] port.
 /// Test/lightweight deployments inject [`InMemoryComputeRepository`];
@@ -130,6 +135,62 @@ impl ComputeService {
             .filter(|task| task.task_id == task_id))
     }
 
+    /// Authorizes VM Guest execution only for a successful Create target whose
+    /// same-tenant Compute instance is still active on the selected node.
+    pub async fn authorize_runtime_workload(
+        &self,
+        tenant_id: &str,
+        task_id: &str,
+        operation_id: &str,
+        target: &RuntimeWorkloadAuthorizationRequest,
+    ) -> Result<bool, ComputeRepositoryError> {
+        if !valid_runtime_identity(tenant_id)
+            || !valid_runtime_identity(task_id)
+            || !valid_runtime_identity(operation_id)
+            || !target.is_valid()
+        {
+            return Err(ComputeRepositoryError::InvalidRuntimeOperation);
+        }
+        if target.deadline_unix_ms <= unix_time_millis() {
+            return Ok(false);
+        }
+        let Some(task) = self
+            .get_runtime_operation_for_task(tenant_id, task_id, operation_id)
+            .await?
+        else {
+            return Ok(false);
+        };
+        let Some(observation) = task.observation.as_ref() else {
+            return Ok(false);
+        };
+        if task.state != RuntimeOperationTaskState::Succeeded
+            || task.tenant_id != tenant_id
+            || task.task_id != task_id
+            || task.operation_id != operation_id
+            || task.request.context.tenant_id != tenant_id
+            || task.request.context.task_id != task_id
+            || task.request.context.operation_id != operation_id
+            || !matches!(&task.request.operation, RuntimeOperation::Create(_))
+            || task.request.instance_id != target.instance_id
+            || task.request.node_id != target.node_id
+            || task.request.provider_type != target.provider_type
+            || task.request.context.fencing_generation != target.fencing_generation
+            || observation.provider_instance_id.as_deref()
+                != Some(target.provider_instance_id.as_str())
+            || observation.fencing_generation != target.fencing_generation
+            || !matches!(
+                observation.outcome,
+                RuntimeOperationOutcome::Applied | RuntimeOperationOutcome::AlreadyApplied
+            )
+        {
+            return Ok(false);
+        }
+        let Some(instance) = self.get_instance(tenant_id, &target.instance_id).await? else {
+            return Ok(false);
+        };
+        Ok(instance.is_active() && instance.node_id.as_deref() == Some(target.node_id.as_str()))
+    }
+
     pub async fn get_instance(
         &self,
         tenant_id: &str,
@@ -183,6 +244,20 @@ impl ComputeService {
         }
         Ok(reconciled)
     }
+}
+
+fn valid_runtime_identity(value: &str) -> bool {
+    !value.trim().is_empty()
+        && value.len() <= 256
+        && !value.bytes().any(|byte| byte.is_ascii_control())
+}
+
+fn unix_time_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|duration| i64::try_from(duration.as_millis()).ok())
+        .unwrap_or(i64::MAX)
 }
 
 #[cfg(test)]
@@ -571,6 +646,97 @@ mod tests {
                 .allocation_state,
             "allocating"
         );
+    }
+
+    #[tokio::test]
+    async fn workload_authorization_requires_current_matching_active_create_target() {
+        let repo = Arc::new(InMemoryComputeRepository::new());
+        let service = ComputeService::new(Arc::clone(&repo) as Arc<dyn ComputeRepository>);
+        service
+            .register_node(make_node("10", "node.workload", "active"))
+            .await
+            .expect("node registration succeeds");
+        let provisioned = service
+            .provision(make_provision_request("operation-workload", "10"))
+            .await
+            .expect("provision succeeds");
+        let task = &provisioned.runtime_task;
+        let target = RuntimeWorkloadAuthorizationRequest {
+            instance_id: provisioned.instance.instance_id.clone(),
+            node_id: provisioned.instance.node_id.clone().expect("node selected"),
+            provider_type: task.request.provider_type.clone(),
+            provider_instance_id: "provider-workload".to_owned(),
+            fencing_generation: task.request.context.fencing_generation,
+            deadline_unix_ms: unix_time_millis().saturating_add(60_000),
+        };
+        assert!(!service
+            .authorize_runtime_workload("10", &task.task_id, &task.operation_id, &target)
+            .await
+            .expect("authorization check succeeds"));
+
+        let claim = repo
+            .claim_next_runtime_operation("worker-workload")
+            .await
+            .expect("claim succeeds")
+            .expect("task is queued");
+        repo.complete_runtime_operation(
+            &claim,
+            RuntimeOperationObservation {
+                operation_id: claim.request.context.operation_id.clone(),
+                instance_id: claim.request.instance_id.clone(),
+                fencing_generation: claim.request.context.fencing_generation,
+                provider_instance_id: Some(target.provider_instance_id.clone()),
+                outcome: RuntimeOperationOutcome::Applied,
+                state: RuntimeObservedState::Created,
+                observed_at_unix_ms: unix_time_millis(),
+                endpoints: Vec::new(),
+                metrics: serde_json::Value::Null,
+            },
+        )
+        .await
+        .expect("Create task completes");
+
+        assert!(service
+            .authorize_runtime_workload("10", &task.task_id, &task.operation_id, &target)
+            .await
+            .expect("active target authorization succeeds"));
+
+        let mut mismatched_target = target.clone();
+        mismatched_target.node_id = "node.other".to_owned();
+        assert!(
+            !service
+                .authorize_runtime_workload(
+                    "10",
+                    &task.task_id,
+                    &task.operation_id,
+                    &mismatched_target,
+                )
+                .await
+                .expect("mismatched target is rejected")
+        );
+
+        let mut expired_target = target.clone();
+        expired_target.deadline_unix_ms = 1;
+        assert!(!service
+            .authorize_runtime_workload("10", &task.task_id, &task.operation_id, &expired_target)
+            .await
+            .expect("expired request is rejected"));
+
+        let mut inactive_instance = service
+            .get_instance("10", &target.instance_id)
+            .await
+            .expect("instance read succeeds")
+            .expect("instance exists");
+        inactive_instance.state = "stopped".to_owned();
+        inactive_instance.version += 1;
+        service
+            .create_instance(inactive_instance)
+            .await
+            .expect("instance update succeeds");
+        assert!(!service
+            .authorize_runtime_workload("10", &task.task_id, &task.operation_id, &target)
+            .await
+            .expect("inactive instance is rejected"));
     }
 
     #[tokio::test]

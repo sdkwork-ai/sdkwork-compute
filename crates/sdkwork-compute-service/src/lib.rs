@@ -17,7 +17,7 @@ pub mod worker;
 pub use error::ComputeRepositoryError;
 pub use lifecycle_task::{
     RuntimeOperationTask, RuntimeOperationTaskClaim, RuntimeOperationTaskState,
-    RuntimeOperationWorkerResult,
+    RuntimeOperationWorkerResult, RuntimeWorkloadAuthorizationRequest,
 };
 pub use model::{
     ComputeAllocation, ComputeInstance, ComputeNode, ComputeOffering, ComputeResourceQuota,

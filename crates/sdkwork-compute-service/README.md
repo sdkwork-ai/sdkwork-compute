@@ -47,6 +47,13 @@ that scope against the request body and maps capacity, idempotency, and
 provisioning conflicts to the SDKWORK problem envelope. The legacy
 `X-Tenant-Id` CRUD router remains diagnostic-only.
 
+VM Guest workload authorization uses the service-only command
+`POST /internal/v3/api/compute/runtime-tasks/{taskId}/operations/{operationId}/authorize-workload`.
+It checks the successful Create observation against the requested provider
+target, then verifies that the same-tenant Compute instance remains active on
+the selected node and that the authorization deadline is still valid. The
+command returns only an accepted result and does not expose instance details.
+
 ## Durable Runtime Operation Worker
 
 `ComputeService::enqueue_runtime_operation` validates the trusted Compute

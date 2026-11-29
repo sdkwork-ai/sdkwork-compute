@@ -18,7 +18,7 @@ use std::sync::Arc;
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
-use crate::lifecycle_task::RuntimeOperationTask;
+use crate::lifecycle_task::{RuntimeOperationTask, RuntimeWorkloadAuthorizationRequest};
 use crate::model::{ComputeAllocation, ComputeInstance, ComputeNode};
 use crate::provisioning::ComputeProvisionRequest;
 use crate::service::ComputeService;
@@ -181,6 +181,13 @@ fn not_found(detail: &str) -> ApiProblem {
     ApiProblem {
         status: StatusCode::NOT_FOUND,
         body: problem(StatusCode::NOT_FOUND, 40401, detail),
+    }
+}
+
+fn forbidden(detail: &str) -> ApiProblem {
+    ApiProblem {
+        status: StatusCode::FORBIDDEN,
+        body: problem(StatusCode::FORBIDDEN, 40304, detail),
     }
 }
 
@@ -710,6 +717,41 @@ async fn get_service_authorized_runtime_operation(
     (StatusCode::OK, Json(envelope(ItemData { item: task }))).into_response()
 }
 
+#[derive(Serialize)]
+struct AcceptedData {
+    accepted: bool,
+}
+
+async fn post_service_authorized_workload(
+    State(state): State<AuthenticatedComputeHttpState>,
+    Path((task_id, operation_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(target): Json<RuntimeWorkloadAuthorizationRequest>,
+) -> Response {
+    let caller = match authenticate_service_caller(&state, &headers).await {
+        Ok(caller) => caller,
+        Err(problem) => return problem.into_response(),
+    };
+    match state
+        .compute
+        .authorize_runtime_workload(&caller.tenant_id, &task_id, &operation_id, &target)
+        .await
+    {
+        Ok(true) => (
+            StatusCode::OK,
+            Json(envelope(AcceptedData { accepted: true })),
+        )
+            .into_response(),
+        Ok(false) => forbidden("compute workload target is not authorized").into_response(),
+        Err(crate::error::ComputeRepositoryError::InvalidRuntimeOperation) => {
+            from_validation("compute workload authorization request is invalid").into_response()
+        }
+        Err(_) => {
+            internal_error("compute workload authorization could not be checked").into_response()
+        }
+    }
+}
+
 fn tenant_scope(headers: &HeaderMap) -> Result<String, ApiProblem> {
     require_tenant(
         headers
@@ -761,6 +803,10 @@ pub fn build_authenticated_routes(state: AuthenticatedComputeHttpState) -> Route
             "/internal/v3/api/compute/runtime-tasks/{taskId}/operations/{operationId}",
             get(get_service_authorized_runtime_operation),
         )
+        .route(
+            "/internal/v3/api/compute/runtime-tasks/{taskId}/operations/{operationId}/authorize-workload",
+            post(post_service_authorized_workload),
+        )
         .with_state(state)
 }
 
@@ -769,6 +815,7 @@ mod tests {
     #![allow(clippy::expect_used, clippy::unwrap_used)]
 
     use super::*;
+    use crate::repository::ComputeRepository;
     use crate::repository::InMemoryComputeRepository;
     use axum::body::Body;
     use axum::http::Request;
@@ -1135,6 +1182,135 @@ mod tests {
             .unwrap();
         let response = app.oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn service_workload_authorization_requires_an_active_matching_target() {
+        let repo = Arc::new(InMemoryComputeRepository::new());
+        let service = Arc::new(ComputeService::new(
+            Arc::clone(&repo) as Arc<dyn ComputeRepository>
+        ));
+        let legacy = build_internal_routes(service.clone());
+        assert_eq!(
+            put_node(&legacy, "node.auth", "active").await,
+            StatusCode::OK
+        );
+
+        let provision =
+            serde_json::from_value::<crate::ComputeProvisionRequest>(serde_json::json!({
+                "tenantId": "10",
+                "subjectId": "subject-10",
+                "projectId": "project-1",
+                "correlationId": "corr-workload-auth",
+                "taskId": "task-workload-auth",
+                "operationId": "operation-workload-auth",
+                "idempotencyKey": "idem-workload-auth",
+                "instanceId": "instance-workload-auth",
+                "allocationId": "allocation-workload-auth",
+                "consumerDomain": "custom",
+                "consumerRef": "deployment-workload-auth",
+                "purpose": "custom",
+                "providerType": "docker",
+                "nodeKind": "docker",
+                "assuranceLevel": "container",
+                "requestedTarget": "in_process",
+                "vcpu": 1,
+                "memoryMb": 512,
+                "diskMb": 1024,
+                "image": format!("registry.example/app@sha256:{}", "a".repeat(64)),
+                "command": ["serve"],
+                "deadlineUnixMs": 1888000000000_i64
+            }))
+            .expect("provision request is valid");
+        let provisioned = service
+            .provision(provision)
+            .await
+            .expect("Compute provisioning succeeds");
+        let claim = repo
+            .claim_next_runtime_operation("worker-workload-auth")
+            .await
+            .expect("claim succeeds")
+            .expect("Create task is queued");
+        repo.complete_runtime_operation(
+            &claim,
+            crate::RuntimeOperationObservation {
+                operation_id: claim.request.context.operation_id.clone(),
+                instance_id: claim.request.instance_id.clone(),
+                fencing_generation: claim.request.context.fencing_generation,
+                provider_instance_id: Some("provider-workload-auth".to_owned()),
+                outcome: crate::RuntimeOperationOutcome::Applied,
+                state: crate::RuntimeObservedState::Created,
+                observed_at_unix_ms: 1_888_000_000_001,
+                endpoints: Vec::new(),
+                metrics: serde_json::Value::Null,
+            },
+        )
+        .await
+        .expect("Create task completes");
+
+        let app = build_authenticated_routes(AuthenticatedComputeHttpState {
+            compute: service,
+            authenticator: Arc::new(TestAuthenticator),
+        });
+        let path = "/internal/v3/api/compute/runtime-tasks/task-workload-auth/operations/operation-workload-auth/authorize-workload";
+        let target = serde_json::json!({
+            "instanceId": provisioned.instance.instance_id,
+            "nodeId": provisioned.instance.node_id,
+            "providerType": "docker",
+            "providerInstanceId": "provider-workload-auth",
+            "fencingGeneration": claim.request.context.fencing_generation,
+            "deadlineUnixMs": 1888000000000_i64
+        });
+
+        let request = Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("content-type", "application/json")
+            .body(Body::from(target.to_string()))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(request).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        let request = Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer test-token")
+            .body(Body::from(target.to_string()))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(to_bytes(response).await["data"]["accepted"], true);
+
+        let mut mismatched_target = target.clone();
+        mismatched_target["providerInstanceId"] = serde_json::json!("provider-other");
+        let request = Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer test-token")
+            .body(Body::from(mismatched_target.to_string()))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(request).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+
+        let mut expired_target = target;
+        expired_target["deadlineUnixMs"] = serde_json::json!(1);
+        let request = Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer test-token")
+            .body(Body::from(expired_target.to_string()))
+            .unwrap();
+        assert_eq!(
+            app.oneshot(request).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
     }
 
     async fn to_bytes(response: Response) -> serde_json::Value {

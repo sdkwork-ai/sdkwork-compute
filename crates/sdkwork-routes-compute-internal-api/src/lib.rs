@@ -27,6 +27,13 @@ const ROUTES: &[HttpRoute] = &[
         "compute.runtimeTasks.authorizeOperation",
     )
     .with_required_permission("compute.runtime.authorize"),
+    HttpRoute::ingress_token(
+        HttpMethod::Post,
+        "/internal/v3/api/compute/runtime-tasks/{taskId}/operations/{operationId}/authorize-workload",
+        "compute",
+        "compute.runtimeTasks.authorizeWorkload",
+    )
+    .with_required_permission("compute.workload.authorize"),
 ];
 
 /// Business router mounted by the Compute API assembly.
@@ -51,10 +58,19 @@ mod tests {
     #[test]
     fn route_manifest_requires_internal_ingress_credentials() {
         let manifest = gateway_route_manifest();
-        assert_eq!(manifest.routes().len(), 3);
+        assert_eq!(manifest.routes().len(), 4);
         assert!(manifest
             .routes()
             .iter()
             .all(|route| route.auth.is_ingress_token_credential_mode()));
+        assert!(manifest
+            .routes()
+            .iter()
+            .any(|route| {
+                route.method == HttpMethod::Post
+                    && route.path
+                        == "/internal/v3/api/compute/runtime-tasks/{taskId}/operations/{operationId}/authorize-workload"
+                    && route.required_permission == Some("compute.workload.authorize")
+            }));
     }
 }

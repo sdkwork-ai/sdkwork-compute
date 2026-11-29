@@ -6,6 +6,43 @@ use crate::runtime_provider::{
     RuntimeOperationObservation, RuntimeOperationRequest, RuntimeProviderError,
 };
 
+/// Compute target identity VM must present before it executes a Guest workload.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RuntimeWorkloadAuthorizationRequest {
+    /// Compute-owned instance whose current state must permit Guest access.
+    pub instance_id: String,
+    /// Compute-selected node bound to the instance.
+    pub node_id: String,
+    /// Provider selected by Compute for the instance.
+    pub provider_type: String,
+    /// Provider identity returned by the successful Create operation.
+    pub provider_instance_id: String,
+    /// Compute allocation generation associated with the provider identity.
+    pub fencing_generation: i64,
+    /// Absolute deadline for this authorization request in Unix milliseconds.
+    pub deadline_unix_ms: i64,
+}
+
+impl RuntimeWorkloadAuthorizationRequest {
+    /// Validates the bounded owner identity and deadline fields.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        valid_runtime_identity(&self.instance_id)
+            && valid_runtime_identity(&self.node_id)
+            && valid_runtime_identity(&self.provider_type)
+            && valid_runtime_identity(&self.provider_instance_id)
+            && self.fencing_generation >= 0
+            && self.deadline_unix_ms > 0
+    }
+}
+
+fn valid_runtime_identity(value: &str) -> bool {
+    !value.trim().is_empty()
+        && value.len() <= 256
+        && !value.bytes().any(|byte| byte.is_ascii_control())
+}
+
 /// Persisted state of one Compute runtime operation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
