@@ -58,7 +58,7 @@
     }
   ],
   "contracts": {
-    "layerRole": "capability-domain",
+    "layerRole": "backend-domain",
     "publicExports": [
       "sdkwork-compute-service (domain model + repository port + service + internal HTTP)"
     ],

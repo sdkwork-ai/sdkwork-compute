@@ -1,0 +1,28 @@
+[package]
+name = "sdkwork-api-compute-standalone-gateway"
+version = "0.1.0"
+edition = "2021"
+description = "SDKWork Compute standalone authenticated HTTP gateway"
+
+[lib]
+name = "sdkwork_api_compute_standalone_gateway"
+path = "src/lib.rs"
+
+[[bin]]
+name = "sdkwork-api-compute-standalone-gateway"
+path = "src/main.rs"
+
+[dependencies]
+axum = { workspace = true }
+tokio = { workspace = true, features = ["signal"] }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+sdkwork-api-compute-assembly = { workspace = true }
+sdkwork-iam-web-adapter = { workspace = true }
+sdkwork-web-bootstrap = { workspace = true }
+
+[dev-dependencies]
+tower = "0.5"
+
+[lints]
+workspace = true

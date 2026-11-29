@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "kind": "sdkwork.component.spec",
+  "component": {
+    "name": "sdkwork-api-compute-assembly",
+    "displayName": "SDKWork Compute API Assembly",
+    "version": "0.1.0",
+    "type": "rust-api-assembly",
+    "root": "crates/sdkwork-api-compute-assembly",
+    "domain": "compute",
+    "capability": "api-assembly",
+    "surface": "api-assembly",
+    "languages": ["rust"],
+    "generated": false,
+    "manifests": ["Cargo.toml", "assembly-manifest.json", "specs/component.spec.json"]
+  },
+  "contracts": {
+    "layerRole": "runtime-composition",
+    "publicExports": ["."],
+    "providedPorts": [{"name": "computeApiAssembly", "export": "."}],
+    "requiredPorts": [
+      {"name": "computeServiceHost", "export": "sdkwork_compute_service_host::bootstrap_compute_service_host_from_env", "provider": "sdkwork-compute-service-host"},
+      {"name": "computeInternalApiRoutes", "export": "sdkwork_routes_compute_internal_api::gateway_mount_business", "provider": "sdkwork-routes-compute-internal-api"},
+      {"name": "iamWebResolver", "export": "sdkwork_iam_web_adapter::iam_web_request_context_resolver_from_env_for_audiences", "provider": "sdkwork-iam-web-adapter"},
+      {"name": "webFramework", "export": "sdkwork_web_bootstrap::ApiAssemblyContribution", "provider": "sdkwork-web-bootstrap"}
+    ],
+    "runtimeEntrypoints": ["assemble_api_router", "assemble_api_router_with_pool", "migrate_database_from_env"],
+    "routeManifest": "assembly-manifest.json"
+  },
+  "verification": {
+    "commands": ["cargo test -p sdkwork-api-compute-assembly", "cargo check -p sdkwork-api-compute-assembly"]
+  }
+}

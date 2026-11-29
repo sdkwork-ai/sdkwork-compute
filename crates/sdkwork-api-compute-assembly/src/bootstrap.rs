@@ -1,0 +1,191 @@
+//! Compute API dependency graph and route contribution.
+
+use async_trait::async_trait;
+use axum::http::HeaderMap;
+use sdkwork_compute_service::http::{
+    AuthenticatedComputeCaller, AuthenticatedComputeHttpState, ComputeAuthenticationError,
+    ComputeRequestAuthenticator,
+};
+use sdkwork_compute_service_host::{
+    bootstrap_compute_service_host_from_env, bootstrap_compute_service_host_with_pool,
+    migrate_database_from_env as migrate_compute_database_from_env, ComputeServiceHost,
+};
+use sdkwork_iam_web_adapter::{
+    iam_web_request_context_resolver_from_env_for_audiences, IamWebRequestContextResolver,
+};
+use sdkwork_routes_compute_internal_api::{gateway_mount_business, gateway_route_manifest};
+use sdkwork_web_bootstrap::{ApiAssemblyContribution, ReadinessCheck, ReadinessFuture, WebModule};
+use sdkwork_web_core::{HttpRouteManifest, WebRequestContextResolver};
+use sqlx::PgPool;
+use std::sync::Arc;
+
+const OWNER: &str = "sdkwork-compute";
+const TITLE: &str = "SDKWork Compute API";
+
+/// Complete Compute contribution plus the pool kept alive by its repository.
+pub struct ApiAssembly {
+    pub contribution: ApiAssemblyContribution,
+    pub pool: Arc<PgPool>,
+}
+
+/// Builds a production Compute assembly from the process environment.
+pub async fn assemble_api_router() -> Result<ApiAssembly, String> {
+    let host = bootstrap_compute_service_host_from_env().await?;
+    assemble_service_host(host).await
+}
+
+/// Builds a Compute assembly on a caller-owned PostgreSQL pool.
+pub async fn assemble_api_router_with_pool(pool: PgPool) -> Result<ApiAssembly, String> {
+    let host = bootstrap_compute_service_host_with_pool(pool).await?;
+    assemble_service_host(host).await
+}
+
+async fn assemble_service_host(host: ComputeServiceHost) -> Result<ApiAssembly, String> {
+    let compute = host.service.clone();
+    let pool = host.repository_pool.clone();
+    let resolver = iam_web_request_context_resolver_from_env_for_audiences(&["sdkwork-compute"])
+        .await
+        .map_err(|error| format!("Compute IAM resolver bootstrap failed: {error}"))?;
+    let authenticator: Arc<dyn ComputeRequestAuthenticator> =
+        Arc::new(IamComputeAuthenticator { resolver });
+    let router = gateway_mount_business(AuthenticatedComputeHttpState {
+        compute,
+        authenticator,
+    });
+    let route_manifest = gateway_route_manifest();
+    let readiness_check: Arc<dyn ReadinessCheck> = Arc::new(PgReadiness {
+        pool: pool.clone(),
+        _service_host: Arc::new(host),
+    });
+    let contribution = ApiAssemblyContribution::from_manifest(
+        OWNER,
+        TITLE,
+        router,
+        route_manifest,
+        Vec::new(),
+        readiness_check,
+    )?;
+    Ok(ApiAssembly { contribution, pool })
+}
+
+/// Wraps the contribution as the canonical single-owner Web Module.
+pub fn web_module(contribution: ApiAssemblyContribution) -> WebModule {
+    WebModule::from_contribution(contribution)
+}
+
+/// Returns the complete route inventory published by the route owner.
+pub fn route_manifest() -> HttpRouteManifest {
+    gateway_route_manifest()
+}
+
+/// Explicit forward database migration entrypoint used by the gateway.
+pub async fn migrate_database_from_env() -> Result<(), String> {
+    migrate_compute_database_from_env().await
+}
+
+#[derive(Clone)]
+struct IamComputeAuthenticator {
+    resolver: IamWebRequestContextResolver,
+}
+
+#[async_trait]
+impl ComputeRequestAuthenticator for IamComputeAuthenticator {
+    async fn authenticate(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<AuthenticatedComputeCaller, ComputeAuthenticationError> {
+        let ingress = header(headers, "x-sdkwork-ingress-token")
+            .ok_or(ComputeAuthenticationError::Unauthorized)?;
+        let access =
+            header(headers, "access-token").ok_or(ComputeAuthenticationError::Unauthorized)?;
+        let ingress_principal = self
+            .resolver
+            .resolve_api_key(&ingress)
+            .await
+            .map_err(map_iam_error)?;
+        let caller_principal = self
+            .resolver
+            .resolve_access_token(&access)
+            .await
+            .map_err(map_iam_error)?;
+        if ingress_principal.tenant_id() != caller_principal.tenant_id() {
+            return Err(ComputeAuthenticationError::Unauthorized);
+        }
+        Ok(AuthenticatedComputeCaller {
+            tenant_id: caller_principal.tenant_id().to_owned(),
+            subject_id: caller_principal.user_id().to_owned(),
+            project_id: None,
+        })
+    }
+}
+
+fn map_iam_error(error: sdkwork_web_core::WebFrameworkError) -> ComputeAuthenticationError {
+    use sdkwork_web_core::WebFrameworkErrorKind;
+    match error.kind {
+        WebFrameworkErrorKind::DependencyUnavailable
+        | WebFrameworkErrorKind::InternalServerError => ComputeAuthenticationError::Unavailable,
+        _ => ComputeAuthenticationError::Unauthorized,
+    }
+}
+
+fn header(headers: &HeaderMap, name: &str) -> Option<String> {
+    headers
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+}
+
+struct PgReadiness {
+    pool: Arc<PgPool>,
+    _service_host: Arc<ComputeServiceHost>,
+}
+
+impl ReadinessCheck for PgReadiness {
+    fn check(&self) -> ReadinessFuture<'_> {
+        Box::pin(async move {
+            sqlx::query_scalar::<_, i32>("SELECT 1")
+                .fetch_one(&*self.pool)
+                .await
+                .map(|_| ())
+                .map_err(|error| format!("Compute PostgreSQL is unavailable: {error}"))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn route_manifest_matches_the_internal_route_owner() {
+        let manifest = route_manifest();
+        assert_eq!(manifest.routes().len(), 2);
+        assert!(manifest
+            .routes()
+            .iter()
+            .all(|route| route.auth.is_ingress_token_credential_mode()));
+        assert!(manifest
+            .routes()
+            .iter()
+            .any(|route| route.path.ends_with("provision")));
+    }
+
+    #[tokio::test]
+    async fn tenant_header_alone_does_not_authenticate_compute_calls() {
+        let authenticator = IamComputeAuthenticator {
+            resolver: IamWebRequestContextResolver::new(None),
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-tenant-id",
+            axum::http::HeaderValue::from_static("tenant-from-client"),
+        );
+
+        assert_eq!(
+            authenticator.authenticate(&headers).await,
+            Err(ComputeAuthenticationError::Unauthorized)
+        );
+    }
+}

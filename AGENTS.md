@@ -47,21 +47,35 @@ pnpm db:plan
   absent policies remain unlimited for compatibility. Project identity is
   stored on the Compute instance. Pool-specific quotas require a resource-pool
   model and node binding and are not implemented by these aggregate policies.
-- The runtime provider port is an execution contract only. The current
-  authenticated internal route exposes Compute-owned provisioning and
-  tenant-scoped runtime-operation lookup through an injected
-  `ComputeRequestAuthenticator`. It does not yet provide a resource-pool
-  entity, a separate desired-versus-observed model, or a standalone worker
-  process composition. Do not add lifecycle commands that bypass the
-  authenticated route or the durable task lease/fencing contract.
+- The runtime provider port is an execution contract only. The authenticated
+  API assembly exposes Compute-owned provisioning and caller-scoped
+  runtime-operation lookup. `sdkwork-compute-service-host` composes PostgreSQL
+  persistence, database lifecycle/drift checks, and the database-leased
+  Snowflake generator. The standalone gateway owns the Web Framework and
+  listener.
+- Current API authentication resolves an IAM ingress API key as the service
+  caller and an IAM `Access-Token` as the end-user caller, requiring matching
+  tenant identity. It never trusts `X-Tenant-Id`. IAM organization scope is not
+  treated as Compute project scope. Project-scoped provisioning fails closed
+  until an authoritative project membership adapter is connected.
+- This API composition does not provide the VM runtime worker's
+  resource-level `ComputeOperationAuthorizer`. Before provider or guest
+  mutation, VM must resolve the active Compute task and target through Compute
+  authority. Do not replace that check with caller headers or tenant/subject/
+  project equality.
+- The current Compute API still does not provide a resource-pool entity,
+  desired-versus-observed reconciliation API, or a standalone worker process.
+  Do not add lifecycle commands that bypass the durable task lease/fencing
+  contract.
 - Consumers must not duplicate node/instance state; they persist
   allocation/instance references only.
 - Phase status: node/offering/instance/allocation domain, tenant/project quota
   policy and atomic quota enforcement, PostgreSQL
   idempotent writes, atomic capacity-aware provisioning, durable runtime
   operation enqueue/claim/result evidence, worker lease fencing, provider
-  execution composition, authenticated provisioning, and scoped runtime-task
-  lookup are implemented. Resource-pool entities and pool-specific quota
+  execution composition, authenticated provisioning, scoped runtime-task
+  lookup, PostgreSQL service-host composition, IAM API assembly, and standalone
+  gateway composition are implemented. Resource-pool entities and pool-specific quota
   policy, desired/observed state
   reconciliation, standalone worker process composition, and full public API
   gateway integration remain the next increments (ADR roadmap phases 1-2).

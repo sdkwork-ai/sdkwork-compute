@@ -660,6 +660,29 @@ async fn get_authenticated_runtime_operation(
     (StatusCode::OK, Json(envelope(ItemData { item: task }))).into_response()
 }
 
+async fn get_service_authorized_runtime_operation(
+    State(state): State<AuthenticatedComputeHttpState>,
+    Path((task_id, operation_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let caller = match authenticate_caller(&state, &headers).await {
+        Ok(caller) => caller,
+        Err(problem) => return problem.into_response(),
+    };
+    let task = match state
+        .compute
+        .get_runtime_operation_for_task(&caller.tenant_id, &task_id, &operation_id)
+        .await
+    {
+        Ok(Some(task)) => task,
+        Ok(None) => return not_found("compute runtime operation not found").into_response(),
+        Err(_) => {
+            return internal_error("compute runtime operation could not be read").into_response()
+        }
+    };
+    (StatusCode::OK, Json(envelope(ItemData { item: task }))).into_response()
+}
+
 fn tenant_scope(headers: &HeaderMap) -> Result<String, ApiProblem> {
     require_tenant(
         headers
@@ -706,6 +729,10 @@ pub fn build_authenticated_routes(state: AuthenticatedComputeHttpState) -> Route
         .route(
             "/internal/v3/api/compute/runtime-operations/{operationId}",
             get(get_authenticated_runtime_operation),
+        )
+        .route(
+            "/internal/v3/api/compute/runtime-tasks/{taskId}/operations/{operationId}",
+            get(get_service_authorized_runtime_operation),
         )
         .with_state(state)
 }

@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "kind": "sdkwork.component.spec",
+  "component": {
+    "name": "sdkwork-compute-service-host",
+    "displayName": "SDKWork Compute Service Host",
+    "version": "0.1.0",
+    "type": "rust-service-host",
+    "root": "crates/sdkwork-compute-service-host",
+    "domain": "compute",
+    "capability": "service-host",
+    "surface": "backend-service",
+    "languages": ["rust"],
+    "generated": false,
+    "manifests": ["Cargo.toml", "specs/component.spec.json"]
+  },
+  "contracts": {
+    "layerRole": "runtime-service-host",
+    "publicExports": ["."],
+    "providedPorts": [
+      {"name": "computeServiceGraph", "export": "."},
+      {"name": "computeDatabaseLifecycle", "export": "."}
+    ],
+    "requiredPorts": [
+      {"name": "computeDomainService", "export": "sdkwork_compute_service::ComputeService", "provider": "sdkwork-compute-service"},
+      {"name": "computePostgresRepository", "export": "sdkwork_compute_repository_sqlx::port::PgComputeRepository", "provider": "sdkwork-compute-repository-sqlx"},
+      {"name": "databaseLifecycle", "export": "sdkwork_database_lifecycle::LifecycleOrchestrator", "provider": "sdkwork-database-lifecycle"}
+    ],
+    "runtimeEntrypoints": ["bootstrap_compute_service_host_from_env", "migrate_database_from_env"],
+    "routeManifest": null,
+    "configKeys": ["SDKWORK_DATABASE_*", "SDKWORK_DATABASE_AUTO_MIGRATE", "SDKWORK_COMPUTE_APP_ROOT"]
+  },
+  "verification": {
+    "commands": ["cargo test -p sdkwork-compute-service-host", "cargo check -p sdkwork-compute-service-host"]
+  }
+}

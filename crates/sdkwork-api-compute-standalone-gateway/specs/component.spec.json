@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "kind": "sdkwork.component.spec",
+  "component": {
+    "name": "sdkwork-api-compute-standalone-gateway",
+    "displayName": "SDKWork Compute Standalone Gateway",
+    "version": "0.1.0",
+    "type": "rust-api-standalone-gateway",
+    "root": "crates/sdkwork-api-compute-standalone-gateway",
+    "domain": "compute",
+    "capability": "application-ingress",
+    "surface": "backend-service",
+    "languages": ["rust"],
+    "generated": false,
+    "manifests": ["Cargo.toml", "specs/component.spec.json"]
+  },
+  "contracts": {
+    "layerRole": "runtime-gateway",
+    "publicExports": ["."],
+    "providedPorts": [{"name": "standaloneGatewayRouter", "export": "."}],
+    "requiredPorts": [{"name": "computeApiAssembly", "export": ".", "provider": "sdkwork-api-compute-assembly"}],
+    "runtimeEntrypoints": [
+      "sdkwork-api-compute-standalone-gateway",
+      "sdkwork-api-compute-standalone-gateway db-migrate"
+    ],
+    "configKeys": [
+      "SDKWORK_COMPUTE_APPLICATION_PUBLIC_INGRESS_BIND",
+      "SDKWORK_COMPUTE_DATABASE_URL",
+      "SDKWORK_DATABASE_URL",
+      "SDKWORK_COMPUTE_ID_NODE_ID",
+      "SDKWORK_IAM_DATABASE_URL"
+    ]
+  },
+  "verification": {
+    "commands": ["cargo test -p sdkwork-api-compute-standalone-gateway", "cargo check -p sdkwork-api-compute-standalone-gateway"]
+  }
+}

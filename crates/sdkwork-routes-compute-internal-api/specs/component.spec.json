@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "kind": "sdkwork.component.spec",
+  "component": {
+    "name": "sdkwork-routes-compute-internal-api",
+    "displayName": "SDKWork Compute Internal API Routes",
+    "version": "0.1.0",
+    "type": "rust-route-crate",
+    "root": "crates/sdkwork-routes-compute-internal-api",
+    "domain": "compute",
+    "capability": "compute",
+    "surface": "internal-api",
+    "languages": ["rust"],
+    "generated": false,
+    "manifests": ["Cargo.toml", "specs/component.spec.json"]
+  },
+  "contracts": {
+    "layerRole": "backend-route",
+    "publicExports": ["."],
+    "providedPorts": [{"name": "computeInternalApiRoutes", "export": "."}],
+    "requiredPorts": [
+      {"name": "computeHttpHandlers", "export": "sdkwork_compute_service::http::build_authenticated_routes", "provider": "sdkwork-compute-service"}
+    ],
+    "runtimeEntrypoints": ["gateway_mount_business", "gateway_mount", "gateway_route_manifest"],
+    "routeManifest": "src/lib.rs#gateway_route_manifest",
+    "sdkClients": [],
+    "sdkDependencies": [],
+    "dependencyApiExports": [],
+    "dependencyApiSurfaces": [],
+    "events": [],
+    "configKeys": []
+  },
+  "verification": {
+    "commands": ["cargo test -p sdkwork-routes-compute-internal-api"]
+  }
+}

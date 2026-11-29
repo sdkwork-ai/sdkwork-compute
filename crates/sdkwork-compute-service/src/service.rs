@@ -104,6 +104,32 @@ impl ComputeService {
             .await
     }
 
+    /// Resolves one Compute-owned task for an authenticated service caller.
+    ///
+    /// Tenant scope comes from the IAM service principal at the HTTP boundary.
+    /// Both opaque resource identifiers must resolve to the same persisted task.
+    pub async fn get_runtime_operation_for_task(
+        &self,
+        tenant_id: &str,
+        task_id: &str,
+        operation_id: &str,
+    ) -> Result<Option<RuntimeOperationTask>, ComputeRepositoryError> {
+        if tenant_id.trim().is_empty()
+            || task_id.trim().is_empty()
+            || operation_id.trim().is_empty()
+            || tenant_id.len() > 128
+            || task_id.len() > 256
+            || operation_id.len() > 256
+        {
+            return Err(ComputeRepositoryError::InvalidRuntimeOperation);
+        }
+        Ok(self
+            .repo
+            .get_runtime_operation(tenant_id, operation_id)
+            .await?
+            .filter(|task| task.task_id == task_id))
+    }
+
     pub async fn get_instance(
         &self,
         tenant_id: &str,

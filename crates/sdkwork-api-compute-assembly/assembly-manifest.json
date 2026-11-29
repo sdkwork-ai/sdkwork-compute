@@ -1,0 +1,21 @@
+{
+  "kind": "sdkwork.api.assembly",
+  "schemaVersion": 1,
+  "applicationCode": "compute",
+  "apiMode": "served",
+  "packageName": "sdkwork-api-compute-assembly",
+  "crateDir": "crates/sdkwork-api-compute-assembly",
+  "routeCrates": [
+    {
+      "packageName": "sdkwork-routes-compute-internal-api",
+      "memberDir": "crates/sdkwork-routes-compute-internal-api",
+      "libName": "sdkwork_routes_compute_internal_api",
+      "surface": "internal-api",
+      "pathPrefix": null,
+      "mountOrder": 0,
+      "componentRef": "crates/sdkwork-routes-compute-internal-api/specs/component.spec.json",
+      "routeManifestRef": "crates/sdkwork-routes-compute-internal-api/src/lib.rs#gateway_route_manifest",
+      "sourceRef": "crates/sdkwork-routes-compute-internal-api/Cargo.toml"
+    }
+  ]
+}

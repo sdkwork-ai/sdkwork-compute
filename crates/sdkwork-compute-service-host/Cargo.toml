@@ -2,11 +2,24 @@
 name = "sdkwork-compute-service-host"
 version = "0.1.0"
 edition = "2021"
-description = "Phase 0 composition boundary for the SDKWork Compute service host."
+description = "SDKWork Compute PostgreSQL service and lifecycle composition"
 
 [lib]
 name = "sdkwork_compute_service_host"
 path = "src/lib.rs"
+
+[dependencies]
+dotenvy = { workspace = true }
+sqlx = { workspace = true }
+tracing = { workspace = true }
+sdkwork-compute-service = { workspace = true }
+sdkwork-compute-repository-sqlx = { workspace = true }
+sdkwork-database-config = { workspace = true }
+sdkwork-database-drift = { workspace = true }
+sdkwork-database-id = { workspace = true }
+sdkwork-database-lifecycle = { workspace = true }
+sdkwork-database-spi = { workspace = true }
+sdkwork-database-sqlx = { workspace = true }
 
 [lints]
 workspace = true

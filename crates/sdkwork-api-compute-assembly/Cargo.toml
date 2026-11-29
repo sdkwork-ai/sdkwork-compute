@@ -1,0 +1,25 @@
+[package]
+name = "sdkwork-api-compute-assembly"
+edition = "2021"
+version = "0.1.0"
+description = "Generated API assembly for sdkwork-compute application HTTP plane."
+
+[lints]
+workspace = true
+
+[lib]
+name = "sdkwork_api_compute_assembly"
+path = "src/lib.rs"
+
+[dependencies]
+axum.workspace = true
+tokio.workspace = true
+sdkwork-web-bootstrap.workspace = true
+sdkwork-web-core.workspace = true
+async-trait = { workspace = true }
+serde_json = { workspace = true }
+sdkwork-compute-service = { workspace = true }
+sdkwork-compute-service-host = { workspace = true }
+sqlx = { workspace = true }
+sdkwork-iam-web-adapter = { workspace = true }
+sdkwork-routes-compute-internal-api.workspace = true

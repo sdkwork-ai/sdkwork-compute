@@ -5,6 +5,9 @@ members = [
     "crates/sdkwork-compute-repository-memory",
     "crates/sdkwork-compute-service-host",
     "crates/sdkwork-compute-repository-sqlx",
+    "crates/sdkwork-routes-compute-internal-api",
+    "crates/sdkwork-api-compute-assembly",
+    "crates/sdkwork-api-compute-standalone-gateway",
 ]
 
 [workspace.dependencies]
@@ -14,9 +17,25 @@ thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
 tracing = "0.1"
 async-trait = "0.1"
+axum = "0.8"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "json"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+dotenvy = "0.15"
 
 sdkwork-compute-service = { path = "crates/sdkwork-compute-service" }
+sdkwork-compute-repository-sqlx = { path = "crates/sdkwork-compute-repository-sqlx" }
+sdkwork-compute-service-host = { path = "crates/sdkwork-compute-service-host" }
+sdkwork-routes-compute-internal-api = { path = "crates/sdkwork-routes-compute-internal-api" }
+sdkwork-api-compute-assembly = { path = "crates/sdkwork-api-compute-assembly" }
 sdkwork-database-id = { path = "../sdkwork-database/crates/sdkwork-database-id" }
+sdkwork-database-config = { path = "../sdkwork-database/crates/sdkwork-database-config" }
+sdkwork-database-drift = { path = "../sdkwork-database/crates/sdkwork-database-drift" }
+sdkwork-database-lifecycle = { path = "../sdkwork-database/crates/sdkwork-database-lifecycle" }
+sdkwork-database-spi = { path = "../sdkwork-database/crates/sdkwork-database-spi" }
+sdkwork-database-sqlx = { path = "../sdkwork-database/crates/sdkwork-database-sqlx" }
+sdkwork-iam-web-adapter = { path = "../sdkwork-iam/crates/sdkwork-iam-web-adapter" }
+sdkwork-web-bootstrap = { path = "../sdkwork-web-framework/crates/sdkwork-web-bootstrap" }
+sdkwork-web-core = { path = "../sdkwork-web-framework/crates/sdkwork-web-core" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -1,0 +1,17 @@
+[package]
+name = "sdkwork-routes-compute-internal-api"
+version = "0.1.0"
+edition = "2021"
+description = "Authenticated SDKWORK Compute internal API route surface"
+
+[lib]
+name = "sdkwork_routes_compute_internal_api"
+path = "src/lib.rs"
+
+[dependencies]
+axum = { workspace = true }
+sdkwork-compute-service = { workspace = true }
+sdkwork-web-core = { workspace = true }
+
+[lints]
+workspace = true
