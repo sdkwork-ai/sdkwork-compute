@@ -170,6 +170,8 @@ impl ComputeService {
             || task.request.context.tenant_id != tenant_id
             || task.request.context.task_id != task_id
             || task.request.context.operation_id != operation_id
+            || task.request.context.subject_id != target.subject_id
+            || task.request.context.project_id != target.project_id
             || !matches!(&task.request.operation, RuntimeOperation::Create(_))
             || task.request.instance_id != target.instance_id
             || task.request.node_id != target.node_id
@@ -662,6 +664,8 @@ mod tests {
             .expect("provision succeeds");
         let task = &provisioned.runtime_task;
         let target = RuntimeWorkloadAuthorizationRequest {
+            subject_id: task.request.context.subject_id.clone(),
+            project_id: task.request.context.project_id.clone(),
             instance_id: provisioned.instance.instance_id.clone(),
             node_id: provisioned.instance.node_id.clone().expect("node selected"),
             provider_type: task.request.provider_type.clone(),
@@ -700,6 +704,30 @@ mod tests {
             .authorize_runtime_workload("10", &task.task_id, &task.operation_id, &target)
             .await
             .expect("active target authorization succeeds"));
+
+        let mut mismatched_subject = target.clone();
+        mismatched_subject.subject_id = "subject-other".to_owned();
+        assert!(!service
+            .authorize_runtime_workload(
+                "10",
+                &task.task_id,
+                &task.operation_id,
+                &mismatched_subject
+            )
+            .await
+            .expect("mismatched subject is rejected"));
+
+        let mut mismatched_project = target.clone();
+        mismatched_project.project_id = Some("project-other".to_owned());
+        assert!(!service
+            .authorize_runtime_workload(
+                "10",
+                &task.task_id,
+                &task.operation_id,
+                &mismatched_project
+            )
+            .await
+            .expect("mismatched project is rejected"));
 
         let mut mismatched_target = target.clone();
         mismatched_target.node_id = "node.other".to_owned();

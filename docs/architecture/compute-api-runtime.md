@@ -56,14 +56,15 @@ must not connect directly to Compute PostgreSQL.
 Before VM executes a Guest workload, it calls the service-authorized command
 `POST /internal/v3/api/compute/runtime-tasks/{taskId}/operations/{operationId}/authorize-workload`
 with the instance ID, selected node, provider type, provider instance ID,
-fencing generation, and a finite deadline. The IAM service principal must have
-`compute.workload.authorize`. Compute verifies that the exact task is a
-successful Create operation, that its provider observation matches the target,
-and that the same-tenant instance is currently active on that node. A mismatch,
-inactive instance, or expired deadline returns a `403 ProblemDetail`. Success
-returns only `data.accepted: true`, not Compute instance data. Deployments
-remains authoritative for release and package authorization through the
-delegated artifact contract.
+subject, optional project, fencing generation, and a finite deadline. The IAM
+service principal must have `compute.workload.authorize`. Compute verifies the
+subject/project against the persisted Create context, checks that the exact
+task is a successful Create operation, validates its provider observation
+against the target, and confirms that the same-tenant instance is currently
+active on that node. A mismatch, inactive instance, or expired deadline returns
+a `403 ProblemDetail`. Success returns only `data.accepted: true`, not Compute
+instance data. Deployments remains authoritative for release and package
+authorization through the delegated artifact contract.
 
 The current IAM request context does not resolve Compute project membership.
 The HTTP authenticator therefore supplies no project scope, and the user-scoped

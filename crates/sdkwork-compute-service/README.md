@@ -49,7 +49,8 @@ provisioning conflicts to the SDKWORK problem envelope. The legacy
 
 VM Guest workload authorization uses the service-only command
 `POST /internal/v3/api/compute/runtime-tasks/{taskId}/operations/{operationId}/authorize-workload`.
-It checks the successful Create observation against the requested provider
+It checks the subject and optional project against the successful Create
+context, validates the Create observation against the requested provider
 target, then verifies that the same-tenant Compute instance remains active on
 the selected node and that the authorization deadline is still valid. The
 command returns only an accepted result and does not expose instance details.

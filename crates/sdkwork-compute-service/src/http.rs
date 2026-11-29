@@ -1254,6 +1254,8 @@ mod tests {
         });
         let path = "/internal/v3/api/compute/runtime-tasks/task-workload-auth/operations/operation-workload-auth/authorize-workload";
         let target = serde_json::json!({
+            "subjectId": claim.request.context.subject_id,
+            "projectId": claim.request.context.project_id,
             "instanceId": provisioned.instance.instance_id,
             "nodeId": provisioned.instance.node_id,
             "providerType": "docker",
@@ -1292,6 +1294,34 @@ mod tests {
             .header("content-type", "application/json")
             .header("authorization", "Bearer test-token")
             .body(Body::from(mismatched_target.to_string()))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(request).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+
+        let mut mismatched_subject = target.clone();
+        mismatched_subject["subjectId"] = serde_json::json!("subject-other");
+        let request = Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer test-token")
+            .body(Body::from(mismatched_subject.to_string()))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(request).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+
+        let mut mismatched_project = target.clone();
+        mismatched_project["projectId"] = serde_json::json!("project-other");
+        let request = Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer test-token")
+            .body(Body::from(mismatched_project.to_string()))
             .unwrap();
         assert_eq!(
             app.clone().oneshot(request).await.unwrap().status(),

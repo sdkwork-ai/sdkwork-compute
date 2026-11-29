@@ -10,6 +10,11 @@ use crate::runtime_provider::{
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RuntimeWorkloadAuthorizationRequest {
+    /// Original subject authorized by the Compute Create operation.
+    pub subject_id: String,
+    /// Original project scope authorized by the Compute Create operation.
+    #[serde(default)]
+    pub project_id: Option<String>,
     /// Compute-owned instance whose current state must permit Guest access.
     pub instance_id: String,
     /// Compute-selected node bound to the instance.
@@ -28,7 +33,12 @@ impl RuntimeWorkloadAuthorizationRequest {
     /// Validates the bounded owner identity and deadline fields.
     #[must_use]
     pub fn is_valid(&self) -> bool {
-        valid_runtime_identity(&self.instance_id)
+        valid_runtime_identity(&self.subject_id)
+            && self
+                .project_id
+                .as_deref()
+                .is_none_or(valid_runtime_identity)
+            && valid_runtime_identity(&self.instance_id)
             && valid_runtime_identity(&self.node_id)
             && valid_runtime_identity(&self.provider_type)
             && valid_runtime_identity(&self.provider_instance_id)
