@@ -73,3 +73,57 @@ The Compute repository currently consumes SQLx 0.8 while the SDKWORK database
 pool runtime uses SQLx 0.9, so the service host opens the repository's
 PostgreSQL pool from the same `DatabaseConfig` URL while retaining the
 process-shared database pool for lifecycle and Snowflake node allocation.
+
+## Runtime Worker
+
+`sdkwork-compute-runtime-worker` claims Compute-owned durable tasks through the
+existing worker lease. It sends the unchanged persisted
+`RuntimeOperationRequest` to VM's authenticated
+`POST /internal/v3/api/vm/runtime/operations:execute` endpoint. Compute commits
+the returned observation or failure only through its existing lease-generation
+and expiry compare-and-set.
+
+Worker startup fails closed unless `SDKWORK_COMPUTE_VM_SERVICE_URL`,
+`SDKWORK_COMPUTE_VM_TENANT_CREDENTIALS_FILE`, and
+`SDKWORK_COMPUTE_RUNTIME_WORKER_ID` are configured. The service URL is an
+HTTP(S) origin. The worker appends the canonical VM path. The mounted JSON
+credential file maps Compute tenant IDs to `ingressToken` and
+`serviceAccessToken` strings.
+
+```json
+{
+  "tenants": {
+    "tenant-id": {
+      "ingressToken": "mounted IAM ingress credential",
+      "serviceAccessToken": "mounted IAM service-account access token"
+    }
+  }
+}
+```
+
+At startup the worker resolves every pair through IAM audience `sdkwork-vm`,
+requires the ingress principal to be an API key and the access-token subject
+type to be `Service`, and checks both tenant IDs against the map key. Missing
+or mismatched configuration prevents startup before any Compute task is
+claimed. The ingress identity must have VM permission `vm.runtime.execute`.
+Credentials are not read from task payloads or logged. Mount token files with
+restricted permissions and restart the worker when rotating credentials.
+`SDKWORK_COMPUTE_RUNTIME_WORKER_POLL_INTERVAL_MS` controls idle polling and
+defaults to 250 ms, with a supported range from 10 to 60000 ms.
+
+The worker never claims a task in VM. It sends the original task ID, operation
+ID, tenant, subject, project, node, instance, provider, idempotency key, deadline,
+and fencing generation. Connect failures before dispatch may retry the exact
+request at most twice with short backoff, while an explicit VM `50301` reports a
+safe pre-execution provider-unavailable result and may also retry. The original
+deadline bounds these attempts. Timeout after dispatch, malformed success
+response, unclassified 5xx, or VM `40902` maps to `OutcomeUnknown`. No request
+is retried after an ambiguous response. The existing Compute worker stores
+unknown outcomes for reconciliation and stale worker claims cannot commit after
+lease expiry.
+
+The service-account access token must resolve in IAM to the same tenant as the
+ingress key and must have VM runtime execution permission. VM's task authorizer
+must query Compute's service-authorized task endpoint and compare the persisted
+request and active lease before provider mutation. Deployments does not claim
+or own this Compute worker task.

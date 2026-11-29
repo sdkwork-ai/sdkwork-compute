@@ -74,7 +74,11 @@ impl RuntimeOperationWorker {
         };
 
         let provider_type = claim.request.provider_type.to_ascii_lowercase();
-        let Some(provider) = self.providers.get(&provider_type) else {
+        let Some(provider) = self
+            .providers
+            .get(&provider_type)
+            .or_else(|| self.providers.get("*"))
+        else {
             return self
                 .finish_failure(
                     &claim,

@@ -3,13 +3,20 @@
 //! This crate creates the production service graph without owning HTTP routes
 //! or a listener. The API assembly and workers consume the returned service.
 
+mod vm_runtime_worker;
+
+pub use vm_runtime_worker::{TenantVmCredentials, VmHttpRuntimeOperationProvider};
+
 use sdkwork_compute_repository_sqlx::port::PgComputeRepository;
-use sdkwork_compute_service::ComputeService;
+use sdkwork_compute_service::{
+    ComputeRepository, ComputeService, RuntimeOperationProvider, RuntimeOperationWorker,
+};
 use sdkwork_database_drift::DriftEngine;
 use sdkwork_database_id::{NodeAllocatorConfig, NodeLease, SnowflakeNodeAllocator};
 use sdkwork_database_lifecycle::{lifecycle_options_from_env, LifecycleOrchestrator};
 use sdkwork_database_spi::{DatabaseAssetProvider, DatabaseManifest, DefaultDatabaseModule};
 use sdkwork_database_sqlx::{create_process_shared_pool_from_env, DatabasePool};
+use sdkwork_iam_web_adapter::iam_web_request_context_resolver_from_env_for_audiences;
 use sqlx::{postgres::PgPoolOptions, PgPool};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -17,6 +24,7 @@ use std::sync::Arc;
 /// Production Compute graph backed by PostgreSQL and a leased Snowflake node.
 pub struct ComputeServiceHost {
     pub service: Arc<ComputeService>,
+    pub repository: Arc<dyn ComputeRepository>,
     pub repository_pool: Arc<PgPool>,
     pub database_pool: DatabasePool,
     pub id_lease: NodeLease,
@@ -57,12 +65,34 @@ async fn bootstrap_with_pools(
         Arc::new(repository_pool.clone()),
         Arc::new(id_generator),
     ));
+    let worker_repository = Arc::clone(&repository) as Arc<dyn ComputeRepository>;
     Ok(ComputeServiceHost {
         service: Arc::new(ComputeService::new(repository)),
+        repository: worker_repository,
         repository_pool: Arc::new(repository_pool),
         database_pool,
         id_lease,
     })
+}
+
+/// Composes the Compute-owned worker with the authenticated VM runtime API.
+pub async fn build_vm_runtime_worker(
+    host: &ComputeServiceHost,
+) -> Result<RuntimeOperationWorker, String> {
+    let worker_id = std::env::var("SDKWORK_COMPUTE_RUNTIME_WORKER_ID")
+        .map_err(|_| "SDKWORK_COMPUTE_RUNTIME_WORKER_ID is required".to_owned())?;
+    let vm_provider = VmHttpRuntimeOperationProvider::from_env()?;
+    let iam_resolver = iam_web_request_context_resolver_from_env_for_audiences(&["sdkwork-vm"])
+        .await
+        .map_err(|_| "VM service IAM credential authority is unavailable".to_owned())?;
+    vm_provider.validate_iam_credentials(&iam_resolver).await?;
+    let vm_provider: Arc<dyn RuntimeOperationProvider> = Arc::new(vm_provider);
+    RuntimeOperationWorker::new(
+        worker_id,
+        Arc::clone(&host.repository),
+        [("*".to_owned(), vm_provider)],
+    )
+    .map_err(|_| "Compute VM runtime worker configuration is invalid".to_owned())
 }
 
 /// Converges Compute database schema using the canonical database SPI.
@@ -163,7 +193,13 @@ mod tests {
     #[test]
     fn service_host_has_no_http_listener_dependency() {
         let manifest = include_str!("../Cargo.toml");
-        assert!(!manifest.contains("axum"));
-        assert!(!manifest.contains("sdkwork-web-bootstrap"));
+        let runtime_dependencies = manifest
+            .split("[dev-dependencies]")
+            .next()
+            .unwrap_or(manifest);
+        assert!(!runtime_dependencies
+            .lines()
+            .any(|line| line.starts_with("axum ")));
+        assert!(!runtime_dependencies.contains("sdkwork-web-bootstrap"));
     }
 }

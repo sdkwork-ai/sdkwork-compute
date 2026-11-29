@@ -152,7 +152,7 @@ pub async fn claim_next(
     .await?;
 
     let row = sqlx::query(&format!(
-        "WITH next_task AS (SELECT tenant_id, operation_id FROM compute_runtime_operation_task WHERE state = 'queued' AND deadline_at > clock_timestamp() ORDER BY created_at, tenant_id, operation_id LIMIT 1 FOR UPDATE SKIP LOCKED) UPDATE compute_runtime_operation_task AS task SET state = 'running', worker_id = $1, lease_expires_at = LEAST(clock_timestamp() + INTERVAL '30 seconds', task.deadline_at), lease_generation = task.lease_generation + 1, attempts = task.attempts + 1, updated_at = clock_timestamp() FROM next_task WHERE task.tenant_id = next_task.tenant_id AND task.operation_id = next_task.operation_id RETURNING {TASK_RETURNING_COLUMNS}"
+        "WITH next_task AS (SELECT tenant_id, operation_id FROM compute_runtime_operation_task WHERE state = 'queued' AND deadline_at > clock_timestamp() ORDER BY created_at, tenant_id, operation_id LIMIT 1 FOR UPDATE SKIP LOCKED) UPDATE compute_runtime_operation_task AS task SET state = 'running', worker_id = $1, lease_expires_at = task.deadline_at, lease_generation = task.lease_generation + 1, attempts = task.attempts + 1, updated_at = clock_timestamp() FROM next_task WHERE task.tenant_id = next_task.tenant_id AND task.operation_id = next_task.operation_id RETURNING {TASK_RETURNING_COLUMNS}"
     ))
     .bind(worker_id)
     .fetch_optional(&mut *transaction)

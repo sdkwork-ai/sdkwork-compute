@@ -2188,7 +2188,10 @@ dependencies = [
 name = "sdkwork-compute-service-host"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "axum",
  "dotenvy",
+ "reqwest",
  "sdkwork-compute-repository-sqlx",
  "sdkwork-compute-service",
  "sdkwork-database-config",
@@ -2197,8 +2200,14 @@ dependencies = [
  "sdkwork-database-lifecycle",
  "sdkwork-database-spi",
  "sdkwork-database-sqlx",
+ "sdkwork-iam-web-adapter",
+ "sdkwork-web-core",
+ "serde",
+ "serde_json",
  "sqlx 0.8.6",
+ "tokio",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

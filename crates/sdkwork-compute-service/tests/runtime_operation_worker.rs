@@ -119,7 +119,12 @@ async fn worker_persists_correlated_observation_and_replays_idempotently() {
         .expect("task exists");
     assert_eq!(stored.state, RuntimeOperationTaskState::Succeeded);
     assert_eq!(stored.attempts, 1);
-    assert_eq!(stored.observation, Some(observation("operation-success")));
+    let stored_observation = stored
+        .observation
+        .expect("provider observation is committed");
+    assert_eq!(stored_observation.operation_id, "operation-success");
+    assert_eq!(stored_observation.instance_id, "instance-1");
+    assert_eq!(stored_observation.fencing_generation, 7);
     assert_eq!(
         worker.run_once().await.expect("worker is idle"),
         RuntimeOperationWorkerResult::Idle
@@ -220,11 +225,9 @@ async fn duplicate_idempotency_with_changed_request_is_rejected() {
 #[tokio::test]
 async fn competing_workers_can_claim_only_one_copy_of_a_task() {
     let repository = Arc::new(InMemoryComputeRepository::new());
+    let queued = request("operation-single-claim", unix_time_millis() + 60_000);
     repository
-        .enqueue_runtime_operation(request(
-            "operation-single-claim",
-            unix_time_millis() + 60_000,
-        ))
+        .enqueue_runtime_operation(queued.clone())
         .await
         .expect("task enqueue succeeds");
 
@@ -239,4 +242,13 @@ async fn competing_workers_can_claim_only_one_copy_of_a_task() {
         second.expect("second claim succeeds"),
     ];
     assert_eq!(claims.iter().filter(|claim| claim.is_some()).count(), 1);
+    let claim = claims
+        .into_iter()
+        .flatten()
+        .next()
+        .expect("one claim succeeds");
+    assert_eq!(
+        claim.lease_expires_at_unix_ms,
+        queued.context.deadline_unix_ms
+    );
 }

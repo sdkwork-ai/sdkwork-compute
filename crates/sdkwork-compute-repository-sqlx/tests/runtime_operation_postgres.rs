@@ -172,6 +172,14 @@ async fn postgres_runtime_task_idempotency_concurrency_and_fencing() {
     let first = first.expect("first claim exists");
     let stale_second = second.expect("second task claimed");
     assert_ne!(first.operation_id, stale_second.operation_id);
+    assert_eq!(
+        first.lease_expires_at_unix_ms,
+        first.request.context.deadline_unix_ms
+    );
+    assert_eq!(
+        stale_second.lease_expires_at_unix_ms,
+        stale_second.request.context.deadline_unix_ms
+    );
 
     assert!(repository
         .complete_runtime_operation(&first, observation(&first.request))

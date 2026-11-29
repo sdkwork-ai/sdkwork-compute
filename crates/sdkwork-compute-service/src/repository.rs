@@ -653,9 +653,7 @@ impl ComputeRepository for InMemoryComputeRepository {
         task.lease_generation += 1;
         task.attempts += 1;
         task.worker_id = Some(worker_id.to_owned());
-        let lease_expiry = now
-            .saturating_add(30_000)
-            .min(task.request.context.deadline_unix_ms);
+        let lease_expiry = task.request.context.deadline_unix_ms;
         task.lease_expires_at_unix_ms = Some(lease_expiry);
         Ok(Some(RuntimeOperationTaskClaim {
             tenant_id: task.tenant_id.clone(),

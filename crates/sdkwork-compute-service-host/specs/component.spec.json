@@ -14,6 +14,16 @@
     "generated": false,
     "manifests": ["Cargo.toml", "specs/component.spec.json"]
   },
+  "canonicalSpecs": [
+    {"file": "CODE_STYLE_SPEC.md", "path": "../../../sdkwork-specs/CODE_STYLE_SPEC.md", "purpose": "Compute service host and worker composition."},
+    {"file": "NAMING_SPEC.md", "path": "../../../sdkwork-specs/NAMING_SPEC.md", "purpose": "Service host and worker identities."},
+    {"file": "RUST_CODE_SPEC.md", "path": "../../../sdkwork-specs/RUST_CODE_SPEC.md", "purpose": "Rust runtime composition rules."},
+    {"file": "INTEGRATION_SPEC.md", "path": "../../../sdkwork-specs/INTEGRATION_SPEC.md", "purpose": "Authenticated VM runtime provider boundary."},
+    {"file": "SECURITY_SPEC.md", "path": "../../../sdkwork-specs/SECURITY_SPEC.md", "purpose": "Tenant-bound service credentials and secret handling."},
+    {"file": "OBSERVABILITY_SPEC.md", "path": "../../../sdkwork-specs/OBSERVABILITY_SPEC.md", "purpose": "Runtime operation correlation, logging, and failure evidence."},
+    {"file": "SUPPLY_CHAIN_SECURITY_SPEC.md", "path": "../../../sdkwork-specs/SUPPLY_CHAIN_SECURITY_SPEC.md", "purpose": "Pinned HTTP client dependency and worker runtime integrity."},
+    {"file": "TEST_SPEC.md", "path": "../../../sdkwork-specs/TEST_SPEC.md", "purpose": "Worker, timeout, retry, and lease contract tests."}
+  ],
   "contracts": {
     "layerRole": "runtime-service-host",
     "publicExports": ["."],
@@ -24,13 +34,31 @@
     "requiredPorts": [
       {"name": "computeDomainService", "export": "sdkwork_compute_service::ComputeService", "provider": "sdkwork-compute-service"},
       {"name": "computePostgresRepository", "export": "sdkwork_compute_repository_sqlx::port::PgComputeRepository", "provider": "sdkwork-compute-repository-sqlx"},
-      {"name": "databaseLifecycle", "export": "sdkwork_database_lifecycle::LifecycleOrchestrator", "provider": "sdkwork-database-lifecycle"}
+      {"name": "databaseLifecycle", "export": "sdkwork_database_lifecycle::LifecycleOrchestrator", "provider": "sdkwork-database-lifecycle"},
+      {"name": "vmRuntimeOperationApi", "export": "sdkwork_routes_vm_internal_api::gateway_mount", "provider": "sdkwork-routes-vm-internal-api"}
     ],
-    "runtimeEntrypoints": ["bootstrap_compute_service_host_from_env", "migrate_database_from_env"],
+    "runtimeEntrypoints": [
+      "bootstrap_compute_service_host_from_env",
+      "migrate_database_from_env",
+      "sdkwork-compute-runtime-worker"
+    ],
     "routeManifest": null,
-    "configKeys": ["SDKWORK_DATABASE_*", "SDKWORK_DATABASE_AUTO_MIGRATE", "SDKWORK_COMPUTE_APP_ROOT"]
+    "configKeys": [
+      "SDKWORK_DATABASE_*",
+      "SDKWORK_DATABASE_AUTO_MIGRATE",
+      "SDKWORK_IAM_*",
+      "SDKWORK_COMPUTE_APP_ROOT",
+      "SDKWORK_COMPUTE_RUNTIME_WORKER_ID",
+      "SDKWORK_COMPUTE_RUNTIME_WORKER_POLL_INTERVAL_MS",
+      "SDKWORK_COMPUTE_VM_SERVICE_URL",
+      "SDKWORK_COMPUTE_VM_TENANT_CREDENTIALS_FILE"
+    ]
   },
   "verification": {
-    "commands": ["cargo test -p sdkwork-compute-service-host", "cargo check -p sdkwork-compute-service-host"]
+    "commands": [
+      "cargo test -p sdkwork-compute-service-host",
+      "cargo check -p sdkwork-compute-service-host",
+      "cargo run -p sdkwork-compute-service-host --bin sdkwork-compute-runtime-worker"
+    ]
   }
 }
