@@ -6,7 +6,7 @@ use sdkwork_compute_service::{
 use sdkwork_database_id::IdGenerator;
 use sqlx::{PgPool, Row};
 
-use crate::{allocation, instance, node, port, runtime_operation};
+use crate::{allocation, instance, node, port, quota, runtime_operation};
 
 pub async fn provision(
     pool: &PgPool,
@@ -53,6 +53,7 @@ pub async fn provision(
         return load_existing(pool, &request).await;
     }
 
+    quota::enforce_provision(&mut transaction, &request).await?;
     let node_rows = select_nodes(&mut transaction, &request).await?;
     let mut selected_node = None;
     for candidate in node_rows {
@@ -118,18 +119,18 @@ pub async fn provision(
     if !matches!(effective_target.as_str(), "in_process" | "cloud" | "host") {
         return Err(ComputeRepositoryError::InvalidRuntimeOperation);
     }
-    let instance_sql = "INSERT INTO compute_instance (tenant_id, compute_instance_id, owned_by, purpose, compute_node_id, vcpu, memory_mb, disk_mb, assurance_level, state, workspace_ref, version, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'provisioning', $10, 0, now(), now())";
+    let instance_sql = "INSERT INTO compute_instance (tenant_id, compute_instance_id, owned_by, purpose, compute_node_id, project_id, vcpu, memory_mb, disk_mb, assurance_level, state, version, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'provisioning', 0, now(), now())";
     sqlx::query(instance_sql)
         .bind(&request.tenant_id)
         .bind(&request.instance_id)
         .bind(&request.subject_id)
         .bind(&request.purpose)
         .bind(&node_row.node_id)
+        .bind(request.project_id.as_deref())
         .bind(request.vcpu)
         .bind(request.memory_mb)
         .bind(request.disk_mb)
         .bind(&request.assurance_level)
-        .bind(request.project_id.as_deref())
         .execute(&mut *transaction)
         .await
         .map_err(|error| ComputeRepositoryError::operation_failed("provision_instance", error))?;
@@ -213,7 +214,7 @@ async fn load_existing(
         .await
         .map_err(|error| ComputeRepositoryError::operation_failed("provision_task_read", error))?
         .ok_or(ComputeRepositoryError::ProvisioningConflict)?;
-    let instance_row = sqlx::query_as::<_, instance::ComputeInstanceRow>("SELECT tenant_id, compute_instance_id AS instance_id, owned_by, purpose, compute_offering_id AS offering_id, compute_node_id AS node_id, vcpu, memory_mb, disk_mb, assurance_level, state, expires_at::text AS expires_at, renewed_until::text AS renewed_until, endpoints, metrics, workspace_ref, last_failure, version, created_at::text AS created_at, updated_at::text AS updated_at, deleted_at::text AS deleted_at FROM compute_instance WHERE tenant_id = $1 AND compute_instance_id = $2")
+    let instance_row = sqlx::query_as::<_, instance::ComputeInstanceRow>("SELECT tenant_id, compute_instance_id AS instance_id, owned_by, purpose, compute_offering_id AS offering_id, compute_node_id AS node_id, project_id, vcpu, memory_mb, disk_mb, assurance_level, state, expires_at::text AS expires_at, renewed_until::text AS renewed_until, endpoints, metrics, workspace_ref, last_failure, version, created_at::text AS created_at, updated_at::text AS updated_at, deleted_at::text AS deleted_at FROM compute_instance WHERE tenant_id = $1 AND compute_instance_id = $2")
         .bind(&request.tenant_id).bind(&request.instance_id).fetch_optional(pool).await
         .map_err(|error| ComputeRepositoryError::operation_failed("provision_instance_read", error))?
         .ok_or(ComputeRepositoryError::ProvisioningConflict)?;

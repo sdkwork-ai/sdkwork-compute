@@ -19,7 +19,9 @@ pub use lifecycle_task::{
     RuntimeOperationTask, RuntimeOperationTaskClaim, RuntimeOperationTaskState,
     RuntimeOperationWorkerResult,
 };
-pub use model::{ComputeAllocation, ComputeInstance, ComputeNode, ComputeOffering};
+pub use model::{
+    ComputeAllocation, ComputeInstance, ComputeNode, ComputeOffering, ComputeResourceQuota,
+};
 pub use provisioning::{ComputeProvisionRequest, ComputeProvisionedResources};
 pub use repository::{ComputeRepository, InMemoryComputeRepository};
 pub use runtime_provider::{

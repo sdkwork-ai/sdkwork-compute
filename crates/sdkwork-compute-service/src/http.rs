@@ -374,6 +374,7 @@ async fn post_instance(
         purpose: body.purpose,
         offering_id: body.offering_id,
         node_id: None,
+        project_id: None,
         vcpu: body.vcpu,
         memory_mb: body.memory_mb,
         disk_mb: body.disk_mb,
@@ -580,6 +581,17 @@ async fn post_authenticated_provision(
                     StatusCode::CONFLICT,
                     40901,
                     "compute capacity is unavailable",
+                ),
+            }
+            .into_response();
+        }
+        Err(crate::error::ComputeRepositoryError::QuotaExceeded) => {
+            return ApiProblem {
+                status: StatusCode::CONFLICT,
+                body: problem(
+                    StatusCode::CONFLICT,
+                    40904,
+                    "configured compute resource quota is exceeded",
                 ),
             }
             .into_response();
@@ -940,7 +952,7 @@ mod tests {
             StatusCode::OK
         );
         let app = build_authenticated_routes(AuthenticatedComputeHttpState {
-            compute: service,
+            compute: service.clone(),
             authenticator: Arc::new(TestAuthenticator),
         });
         let body = serde_json::json!({
@@ -987,6 +999,35 @@ mod tests {
         assert_eq!(response.status(), StatusCode::ACCEPTED);
         let payload = to_bytes(response).await;
         assert_eq!(payload["data"]["item"]["instance"]["state"], "provisioning");
+
+        service
+            .configure_resource_quota(crate::ComputeResourceQuota {
+                tenant_id: "10".to_owned(),
+                project_id: Some("project-1".to_owned()),
+                max_instances: 1,
+                max_vcpu: 1,
+                max_memory_mb: 512,
+                max_disk_mb: 1024,
+            })
+            .await
+            .expect("configure project quota");
+        let mut over_quota_body = body;
+        over_quota_body["taskId"] = serde_json::json!("task-over-quota");
+        over_quota_body["operationId"] = serde_json::json!("operation-over-quota");
+        over_quota_body["idempotencyKey"] = serde_json::json!("idem-over-quota");
+        over_quota_body["instanceId"] = serde_json::json!("instance-over-quota");
+        over_quota_body["allocationId"] = serde_json::json!("allocation-over-quota");
+        over_quota_body["consumerRef"] = serde_json::json!("deployment-over-quota");
+        let request = Request::builder()
+            .method("POST")
+            .uri("/internal/v3/api/compute/provision")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer test-token")
+            .body(Body::from(over_quota_body.to_string()))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(to_bytes(response).await["code"], 40904);
 
         let request = Request::builder()
             .method("GET")

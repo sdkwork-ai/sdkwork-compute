@@ -2,7 +2,7 @@ schema_version: 1
 kind: sdkwork.database.schema
 database_role: authoritative-server
 module_id: compute
-contract_version: 0.1.0
+contract_version: 0.2.0
 owner_team: sdkwork-runtime-platform
 compliance_level: L2
 engines:
@@ -20,6 +20,11 @@ tables:
     lifecycle_status: active
     owner: sdkwork-runtime-platform
     description: "Rentable compute offering (SKU): resource shape, isolation assurance level and metering basis."
+  - name: compute_resource_quota
+    profile: tenant_entity
+    lifecycle_status: active
+    owner: sdkwork-runtime-platform
+    description: Tenant-wide or project-scoped aggregate limits for concurrently requested, provisioning, active, and suspended instances.
   - name: compute_instance
     profile: tenant_entity
     lifecycle_status: active

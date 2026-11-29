@@ -14,7 +14,9 @@ use crate::error::ComputeRepositoryError;
 use crate::lifecycle_task::{
     RuntimeOperationTask, RuntimeOperationTaskClaim, RuntimeOperationTaskState,
 };
-use crate::model::{ComputeAllocation, ComputeInstance, ComputeNode, ComputeOffering};
+use crate::model::{
+    ComputeAllocation, ComputeInstance, ComputeNode, ComputeOffering, ComputeResourceQuota,
+};
 use crate::provisioning::{ComputeProvisionRequest, ComputeProvisionedResources};
 use crate::runtime_provider::{
     validate_runtime_operation_observation, RuntimeObservedState, RuntimeOperation,
@@ -30,6 +32,10 @@ pub trait ComputeRepository: Send + Sync {
         &self,
         request: ComputeProvisionRequest,
     ) -> Result<ComputeProvisionedResources, ComputeRepositoryError>;
+    async fn upsert_resource_quota(
+        &self,
+        quota: ComputeResourceQuota,
+    ) -> Result<(), ComputeRepositoryError>;
     async fn upsert_node(&self, node: ComputeNode) -> Result<(), ComputeRepositoryError>;
     async fn get_node(
         &self,
@@ -118,6 +124,7 @@ pub struct InMemoryComputeRepository {
     instances: RwLock<HashMap<(String, String), ComputeInstance>>,
     allocations: RwLock<HashMap<(String, String), ComputeAllocation>>,
     runtime_operations: RwLock<HashMap<(String, String), RuntimeOperationTask>>,
+    resource_quotas: RwLock<HashMap<(String, Option<String>), ComputeResourceQuota>>,
     provisioning_lock: Mutex<()>,
 }
 
@@ -129,6 +136,7 @@ impl InMemoryComputeRepository {
             instances: RwLock::new(HashMap::new()),
             allocations: RwLock::new(HashMap::new()),
             runtime_operations: RwLock::new(HashMap::new()),
+            resource_quotas: RwLock::new(HashMap::new()),
             provisioning_lock: Mutex::new(()),
         }
     }
@@ -154,6 +162,7 @@ impl Default for InMemoryComputeRepository {
             instances: RwLock::new(HashMap::new()),
             allocations: RwLock::new(HashMap::new()),
             runtime_operations: RwLock::new(HashMap::new()),
+            resource_quotas: RwLock::new(HashMap::new()),
             provisioning_lock: Mutex::new(()),
         }
     }
@@ -208,6 +217,44 @@ impl ComputeRepository for InMemoryComputeRepository {
 
         let nodes = Self::read_guard(&self.nodes);
         let instances = Self::read_guard(&self.instances);
+        let quotas = Self::read_guard(&self.resource_quotas);
+        let active_states = ["requested", "provisioning", "active", "suspended"];
+        let exceeds_quota = |quota: &ComputeResourceQuota| {
+            let in_scope = |instance: &&ComputeInstance| {
+                instance.tenant_id == request.tenant_id
+                    && instance.deleted_at.is_none()
+                    && active_states.contains(&instance.state.as_str())
+                    && quota
+                        .project_id
+                        .as_deref()
+                        .is_none_or(|project_id| instance.project_id.as_deref() == Some(project_id))
+            };
+            let mut used_instances = 0_i128;
+            let mut used_vcpu = 0_i128;
+            let mut used_memory_mb = 0_i128;
+            let mut used_disk_mb = 0_i128;
+            for instance in instances.values().filter(in_scope) {
+                used_instances += 1;
+                used_vcpu += i128::from(instance.vcpu);
+                used_memory_mb += i128::from(instance.memory_mb);
+                used_disk_mb += i128::from(instance.disk_mb);
+            }
+            used_instances + 1 > i128::from(quota.max_instances)
+                || used_vcpu + i128::from(request.vcpu) > i128::from(quota.max_vcpu)
+                || used_memory_mb + i128::from(request.memory_mb) > i128::from(quota.max_memory_mb)
+                || used_disk_mb + i128::from(request.disk_mb) > i128::from(quota.max_disk_mb)
+        };
+        let tenant_quota_exceeded = quotas
+            .get(&(request.tenant_id.clone(), None))
+            .is_some_and(exceeds_quota);
+        let project_quota_exceeded = request.project_id.as_ref().is_some_and(|project_id| {
+            quotas
+                .get(&(request.tenant_id.clone(), Some(project_id.clone())))
+                .is_some_and(exceeds_quota)
+        });
+        if tenant_quota_exceeded || project_quota_exceeded {
+            return Err(ComputeRepositoryError::QuotaExceeded);
+        }
         let mut candidates: Vec<&ComputeNode> = nodes
             .values()
             .filter(|node| {
@@ -285,6 +332,7 @@ impl ComputeRepository for InMemoryComputeRepository {
             purpose: request.purpose.clone(),
             offering_id: None,
             node_id: Some(selected.node_id.clone()),
+            project_id: request.project_id.clone(),
             vcpu: request.vcpu,
             memory_mb: request.memory_mb,
             disk_mb: request.disk_mb,
@@ -294,7 +342,7 @@ impl ComputeRepository for InMemoryComputeRepository {
             renewed_until: None,
             endpoints: Vec::new(),
             metrics: serde_json::Value::Object(serde_json::Map::new()),
-            workspace_ref: request.project_id.clone(),
+            workspace_ref: None,
             last_failure: None,
             version: 0,
             created_at: now.clone(),
@@ -360,6 +408,22 @@ impl ComputeRepository for InMemoryComputeRepository {
             allocation,
             runtime_task: task,
         })
+    }
+
+    async fn upsert_resource_quota(
+        &self,
+        quota: ComputeResourceQuota,
+    ) -> Result<(), ComputeRepositoryError> {
+        if !quota.validate() {
+            return Err(ComputeRepositoryError::InvalidResourceQuota);
+        }
+        let _provisioning_guard = self
+            .provisioning_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let key = (quota.tenant_id.clone(), quota.project_id.clone());
+        Self::write_guard(&self.resource_quotas).insert(key, quota);
+        Ok(())
     }
 
     async fn upsert_node(&self, node: ComputeNode) -> Result<(), ComputeRepositoryError> {

@@ -6,9 +6,10 @@ use std::sync::Arc;
 
 use sdkwork_compute_repository_sqlx::port::PgComputeRepository;
 use sdkwork_compute_service::{
-    ComputeProvisionRequest, ComputeRepository, ComputeService, RuntimeInstanceSpec,
-    RuntimeObservedState, RuntimeOperation, RuntimeOperationContext, RuntimeOperationObservation,
-    RuntimeOperationOutcome, RuntimeOperationRequest, RuntimeOperationTaskState,
+    ComputeProvisionRequest, ComputeRepository, ComputeResourceQuota, ComputeService,
+    RuntimeInstanceSpec, RuntimeObservedState, RuntimeOperation, RuntimeOperationContext,
+    RuntimeOperationObservation, RuntimeOperationOutcome, RuntimeOperationRequest,
+    RuntimeOperationTaskState,
 };
 use sdkwork_database_id::SnowflakeIdGenerator;
 use sqlx::{postgres::PgPoolOptions, PgPool};
@@ -106,10 +107,16 @@ async fn test_pool(database_url: &str) -> (PgPool, String) {
     .execute(&pool)
     .await
     .expect("apply Compute baseline in isolated schema");
-    sqlx::query("INSERT INTO compute_instance (tenant_id, compute_instance_id, owned_by, purpose, vcpu, memory_mb, disk_mb, assurance_level, state) VALUES ('tenant-1', 'instance-1', 'subject-1', 'custom', 1, 256, 1024, 'container', 'requested')")
+    sqlx::query("INSERT INTO compute_instance (tenant_id, compute_instance_id, owned_by, purpose, vcpu, memory_mb, disk_mb, assurance_level, state, workspace_ref) VALUES ('tenant-1', 'instance-1', 'subject-1', 'custom', 1, 256, 1024, 'container', 'failed', 'project-legacy')")
         .execute(&pool)
         .await
         .expect("insert task instance foreign-key target");
+    sqlx::raw_sql(include_str!(
+        "../../../database/migrations/postgres/20261129_add_compute_resource_quotas.up.sql"
+    ))
+    .execute(&pool)
+    .await
+    .expect("apply Compute quota migration");
     (pool, schema)
 }
 
@@ -274,6 +281,93 @@ async fn postgres_provisioning_reserves_capacity_without_oversell() {
             .allocation_state,
         "active"
     );
+    remove_schema(&database_url, pool, &schema).await;
+}
+
+#[tokio::test]
+#[ignore = "requires SDKWORK_COMPUTE_TEST_DATABASE_URL pointing to an isolated PostgreSQL test database"]
+async fn postgres_quota_enforcement_serializes_project_and_tenant_reservations() {
+    let database_url = std::env::var("SDKWORK_COMPUTE_TEST_DATABASE_URL")
+        .expect("set isolated PostgreSQL test URL to run this test");
+    let (pool, schema) = test_pool(&database_url).await;
+    let backfilled_project: Option<String> = sqlx::query_scalar(
+        "SELECT project_id FROM compute_instance WHERE tenant_id = 'tenant-1' AND compute_instance_id = 'instance-1'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("read migrated project identity");
+    assert_eq!(backfilled_project.as_deref(), Some("project-legacy"));
+    sqlx::query("INSERT INTO compute_node (tenant_id, compute_node_id, node_kind, dispatch_endpoint, assurance_capabilities, capacity_vcpu, capacity_memory_mb, capacity_disk_mb, max_units, status) VALUES ('tenant-1', 'node-quota', 'docker', 'unix:///run/docker.sock', '[\"container\"]', 16, 8192, 8192, 8, 'active')")
+        .execute(&pool)
+        .await
+        .expect("insert quota test node");
+    let repository = Arc::new(PgComputeRepository::with_id_generator(
+        Arc::new(pool.clone()),
+        Arc::new(SnowflakeIdGenerator::new(3).expect("valid Snowflake node id")),
+    ));
+    let service = Arc::new(ComputeService::new(repository.clone()));
+    service
+        .configure_resource_quota(ComputeResourceQuota {
+            tenant_id: "tenant-1".to_owned(),
+            project_id: Some("project-1".to_owned()),
+            max_instances: 1,
+            max_vcpu: 2,
+            max_memory_mb: 256,
+            max_disk_mb: 1024,
+        })
+        .await
+        .expect("configure project quota");
+
+    let first_request = provision_request("quota-race-1");
+    let second_request = provision_request("quota-race-2");
+    let (first_result, second_result) = tokio::join!(
+        service.provision(first_request.clone()),
+        service.provision(second_request.clone()),
+    );
+    assert_ne!(first_result.is_ok(), second_result.is_ok());
+    let successful_request = if first_result.is_ok() {
+        first_request
+    } else {
+        second_request
+    };
+    let rejected_result = if first_result.is_err() {
+        first_result
+    } else {
+        second_result
+    };
+    assert!(matches!(
+        rejected_result,
+        Err(sdkwork_compute_service::ComputeRepositoryError::QuotaExceeded)
+    ));
+    service
+        .provision(successful_request.clone())
+        .await
+        .expect("idempotent replay at quota does not reserve twice");
+
+    let mut another_project = provision_request("quota-other-project");
+    another_project.project_id = Some("project-2".to_owned());
+    service
+        .provision(another_project)
+        .await
+        .expect("project-scoped limit does not affect another project");
+    service
+        .configure_resource_quota(ComputeResourceQuota {
+            tenant_id: "tenant-1".to_owned(),
+            project_id: None,
+            max_instances: 2,
+            max_vcpu: 4,
+            max_memory_mb: 512,
+            max_disk_mb: 2048,
+        })
+        .await
+        .expect("configure tenant quota");
+
+    let mut tenant_exceeded = provision_request("quota-tenant-exceeded");
+    tenant_exceeded.project_id = Some("project-3".to_owned());
+    assert!(matches!(
+        service.provision(tenant_exceeded).await,
+        Err(sdkwork_compute_service::ComputeRepositoryError::QuotaExceeded)
+    ));
     remove_schema(&database_url, pool, &schema).await;
 }
 

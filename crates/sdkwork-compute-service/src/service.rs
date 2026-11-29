@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::error::ComputeRepositoryError;
 use crate::lifecycle_task::RuntimeOperationTask;
-use crate::model::{ComputeAllocation, ComputeInstance, ComputeNode};
+use crate::model::{ComputeAllocation, ComputeInstance, ComputeNode, ComputeResourceQuota};
 use crate::provisioning::{ComputeProvisionRequest, ComputeProvisionedResources};
 use crate::repository::ComputeRepository;
 use crate::runtime_provider::{validate_runtime_operation_request, RuntimeOperationRequest};
@@ -62,6 +62,17 @@ impl ComputeService {
             .validate()
             .map_err(|_| ComputeRepositoryError::InvalidRuntimeOperation)?;
         self.repo.provision(request).await
+    }
+
+    /// Configures tenant-wide or project-scoped resource limits.
+    pub async fn configure_resource_quota(
+        &self,
+        quota: ComputeResourceQuota,
+    ) -> Result<(), ComputeRepositoryError> {
+        if !quota.validate() {
+            return Err(ComputeRepositoryError::InvalidResourceQuota);
+        }
+        self.repo.upsert_resource_quota(quota).await
     }
 
     /// Persists an authorized provider operation before a worker can execute it.
@@ -159,6 +170,7 @@ mod tests {
         RuntimeObservedState, RuntimeOperationObservation, RuntimeOperationOutcome,
         RuntimeProviderError,
     };
+    use crate::ComputeResourceQuota;
 
     fn make_node(tenant: &str, id: &str, status: &str) -> ComputeNode {
         ComputeNode {
@@ -304,6 +316,96 @@ mod tests {
                 .provision(make_provision_request("operation-other-tenant", "20"))
                 .await,
             Err(ComputeRepositoryError::NoCapacity)
+        ));
+    }
+
+    #[tokio::test]
+    async fn provisioning_enforces_tenant_and_project_resource_quotas() {
+        let repo = Arc::new(InMemoryComputeRepository::new());
+        let service = ComputeService::new(Arc::clone(&repo) as Arc<dyn ComputeRepository>);
+        let mut node = make_node("10", "node.1", "active");
+        node.capacity_vcpu = 16;
+        node.capacity_memory_mb = 16384;
+        node.capacity_disk_mb = 65536;
+        node.max_units = 8;
+        service
+            .register_node(node)
+            .await
+            .expect("node registration succeeds");
+        service
+            .configure_resource_quota(ComputeResourceQuota {
+                tenant_id: "10".to_owned(),
+                project_id: None,
+                max_instances: 2,
+                max_vcpu: 4,
+                max_memory_mb: 1024,
+                max_disk_mb: 2048,
+            })
+            .await
+            .expect("tenant quota configures");
+        service
+            .configure_resource_quota(ComputeResourceQuota {
+                tenant_id: "10".to_owned(),
+                project_id: Some("project-1".to_owned()),
+                max_instances: 1,
+                max_vcpu: 2,
+                max_memory_mb: 512,
+                max_disk_mb: 1024,
+            })
+            .await
+            .expect("project quota configures");
+
+        let first_request = make_provision_request("operation-quota-first", "10");
+        let first = service
+            .provision(first_request.clone())
+            .await
+            .expect("first project reservation succeeds");
+        assert_eq!(first.instance.project_id.as_deref(), Some("project-1"));
+        assert_eq!(first.instance.workspace_ref, None);
+        assert_eq!(
+            service
+                .provision(first_request)
+                .await
+                .expect("idempotent replay does not consume quota twice"),
+            first
+        );
+
+        assert!(matches!(
+            service
+                .provision(make_provision_request("operation-quota-project", "10"))
+                .await,
+            Err(ComputeRepositoryError::QuotaExceeded)
+        ));
+
+        let mut other_project = make_provision_request("operation-quota-other-project", "10");
+        other_project.project_id = Some("project-2".to_owned());
+        service
+            .provision(other_project)
+            .await
+            .expect("project quota is isolated from another project");
+
+        let mut tenant_exceeded = make_provision_request("operation-quota-tenant", "10");
+        tenant_exceeded.project_id = Some("project-3".to_owned());
+        assert!(matches!(
+            service.provision(tenant_exceeded).await,
+            Err(ComputeRepositoryError::QuotaExceeded)
+        ));
+    }
+
+    #[tokio::test]
+    async fn resource_quota_validation_rejects_invalid_scope_and_negative_limits() {
+        let service = ComputeService::new(Arc::new(InMemoryComputeRepository::new()));
+        let invalid = ComputeResourceQuota {
+            tenant_id: "10".to_owned(),
+            project_id: Some("  ".to_owned()),
+            max_instances: -1,
+            max_vcpu: 0,
+            max_memory_mb: 0,
+            max_disk_mb: 0,
+        };
+        assert!(matches!(
+            service.configure_resource_quota(invalid).await,
+            Err(ComputeRepositoryError::InvalidResourceQuota)
         ));
     }
 

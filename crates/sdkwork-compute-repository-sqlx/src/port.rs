@@ -8,7 +8,7 @@ use sqlx::PgPool;
 use std::sync::Arc;
 
 use sdkwork_compute_service::model::{
-    ComputeAllocation, ComputeInstance, ComputeNode, ComputeOffering,
+    ComputeAllocation, ComputeInstance, ComputeNode, ComputeOffering, ComputeResourceQuota,
 };
 use sdkwork_compute_service::{
     ComputeProvisionRequest, ComputeProvisionedResources, ComputeRepository, ComputeRepositoryError,
@@ -88,6 +88,7 @@ pub(crate) fn row_to_instance(
         purpose: row.purpose,
         offering_id: row.offering_id,
         node_id: row.node_id,
+        project_id: row.project_id,
         vcpu: row.vcpu,
         memory_mb: row.memory_mb,
         disk_mb: row.disk_mb,
@@ -146,6 +147,16 @@ impl ComputeRepository for PgComputeRepository {
             .as_deref()
             .ok_or(ComputeRepositoryError::InvalidRuntimeOperation)?;
         provisioning::provision(&self.pool, id_generator, request).await
+    }
+
+    async fn upsert_resource_quota(
+        &self,
+        quota: ComputeResourceQuota,
+    ) -> Result<(), ComputeRepositoryError> {
+        if !quota.validate() {
+            return Err(ComputeRepositoryError::InvalidResourceQuota);
+        }
+        crate::quota::upsert(&self.pool, &quota).await
     }
 
     async fn upsert_node(&self, node: ComputeNode) -> Result<(), ComputeRepositoryError> {
@@ -269,6 +280,7 @@ impl ComputeRepository for PgComputeRepository {
             &instance.purpose,
             instance.offering_id.as_deref(),
             instance.node_id.as_deref(),
+            instance.project_id.as_deref(),
             instance.vcpu,
             instance.memory_mb,
             instance.disk_mb,

@@ -72,6 +72,39 @@ pub struct ComputeOffering {
     pub deleted_at: Option<String>,
 }
 
+/// Tenant-wide or project-scoped aggregate resource limits.
+///
+/// A missing policy means that this scope has no configured limit. Project
+/// policies add a narrower cap while tenant policies continue to apply.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComputeResourceQuota {
+    pub tenant_id: String,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    pub max_instances: i64,
+    pub max_vcpu: i64,
+    pub max_memory_mb: i64,
+    pub max_disk_mb: i64,
+}
+
+impl ComputeResourceQuota {
+    pub fn validate(&self) -> bool {
+        !self.tenant_id.trim().is_empty()
+            && self.tenant_id.len() <= 128
+            && !self.tenant_id.bytes().any(|byte| byte.is_ascii_control())
+            && self.project_id.as_deref().is_none_or(|project_id| {
+                !project_id.trim().is_empty()
+                    && project_id.len() <= 256
+                    && !project_id.bytes().any(|byte| byte.is_ascii_control())
+            })
+            && self.max_instances >= 0
+            && self.max_vcpu >= 0
+            && self.max_memory_mb >= 0
+            && self.max_disk_mb >= 0
+    }
+}
+
 // ---------- Instance ----------
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,6 +118,8 @@ pub struct ComputeInstance {
     pub offering_id: Option<String>,
     #[serde(default)]
     pub node_id: Option<String>,
+    #[serde(default)]
+    pub project_id: Option<String>,
     pub vcpu: i32,
     pub memory_mb: i64,
     pub disk_mb: i64,

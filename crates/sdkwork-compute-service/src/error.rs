@@ -14,6 +14,12 @@ pub enum ComputeRepositoryError {
     /// No eligible node has enough reserved capacity for the request.
     #[error("compute capacity is unavailable")]
     NoCapacity,
+    /// The requested reservation exceeds a configured tenant or project limit.
+    #[error("compute resource quota is exceeded")]
+    QuotaExceeded,
+    /// A resource quota policy has an invalid scope or limit.
+    #[error("compute resource quota is invalid")]
+    InvalidResourceQuota,
     /// Existing Compute records cannot be reconciled with the request.
     #[error("compute provisioning conflicts with existing records")]
     ProvisioningConflict,

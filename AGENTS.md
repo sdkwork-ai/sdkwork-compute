@@ -42,19 +42,26 @@ pnpm db:plan
   project, correlation, task, operation, idempotency, fencing, deadline, node,
   and provider selection context. Adapters must not derive trusted identity
   from raw headers or provider configuration.
+- Compute owns optional tenant-wide and project-scoped aggregate resource
+  quota policies. Configured quotas are enforced atomically with provisioning;
+  absent policies remain unlimited for compatibility. Project identity is
+  stored on the Compute instance. Pool-specific quotas require a resource-pool
+  model and node binding and are not implemented by these aggregate policies.
 - The runtime provider port is an execution contract only. The current
   authenticated internal route exposes Compute-owned provisioning and
   tenant-scoped runtime-operation lookup through an injected
-  `ComputeRequestAuthenticator`. It does not yet provide resource-pool quota
-  policy, a separate desired-versus-observed model, or a standalone worker
+  `ComputeRequestAuthenticator`. It does not yet provide a resource-pool
+  entity, a separate desired-versus-observed model, or a standalone worker
   process composition. Do not add lifecycle commands that bypass the
   authenticated route or the durable task lease/fencing contract.
 - Consumers must not duplicate node/instance state; they persist
   allocation/instance references only.
-- Phase status: node/offering/instance/allocation domain, PostgreSQL
+- Phase status: node/offering/instance/allocation domain, tenant/project quota
+  policy and atomic quota enforcement, PostgreSQL
   idempotent writes, atomic capacity-aware provisioning, durable runtime
   operation enqueue/claim/result evidence, worker lease fencing, provider
   execution composition, authenticated provisioning, and scoped runtime-task
-  lookup are implemented. Resource-pool quota policy, desired/observed state
+  lookup are implemented. Resource-pool entities and pool-specific quota
+  policy, desired/observed state
   reconciliation, standalone worker process composition, and full public API
   gateway integration remain the next increments (ADR roadmap phases 1-2).

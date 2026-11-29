@@ -12,6 +12,7 @@ pub struct ComputeInstanceRow {
     pub purpose: String,
     pub offering_id: Option<String>,
     pub node_id: Option<String>,
+    pub project_id: Option<String>,
     pub vcpu: i32,
     pub memory_mb: i64,
     pub disk_mb: i64,
@@ -29,12 +30,12 @@ pub struct ComputeInstanceRow {
     pub deleted_at: Option<String>,
 }
 
-const INSTANCE_COLUMNS: &str = "tenant_id, compute_instance_id AS instance_id, owned_by, purpose, compute_offering_id AS offering_id, compute_node_id AS node_id, vcpu, memory_mb, disk_mb, assurance_level, state, expires_at::text AS expires_at, renewed_until::text AS renewed_until, endpoints, metrics, workspace_ref, last_failure, version, created_at::text AS created_at, updated_at::text AS updated_at, deleted_at::text AS deleted_at";
+const INSTANCE_COLUMNS: &str = "tenant_id, compute_instance_id AS instance_id, owned_by, purpose, compute_offering_id AS offering_id, compute_node_id AS node_id, project_id, vcpu, memory_mb, disk_mb, assurance_level, state, expires_at::text AS expires_at, renewed_until::text AS renewed_until, endpoints, metrics, workspace_ref, last_failure, version, created_at::text AS created_at, updated_at::text AS updated_at, deleted_at::text AS deleted_at";
 const INSTANCE_KEY_FILTER: &str =
     "tenant_id = $1 AND compute_instance_id = $2 AND deleted_at IS NULL";
 const INSERT_INSTANCE_SQL: &str = "INSERT INTO compute_instance (tenant_id, compute_instance_id, owned_by, purpose, compute_offering_id, vcpu, memory_mb, disk_mb, assurance_level, state, version, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'requested', 0, now(), now())";
 const UPDATE_INSTANCE_STATE_SQL: &str = "UPDATE compute_instance SET state = $3, compute_node_id = COALESCE($4, compute_node_id), version = version + 1, updated_at = now() WHERE tenant_id = $1 AND compute_instance_id = $2 AND deleted_at IS NULL";
-const UPSERT_INSTANCE_SQL: &str = "INSERT INTO compute_instance (tenant_id, compute_instance_id, owned_by, purpose, compute_offering_id, compute_node_id, vcpu, memory_mb, disk_mb, assurance_level, state, expires_at, renewed_until, endpoints, metrics, workspace_ref, last_failure, version, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::timestamptz, $13::timestamptz, $14, $15, $16, $17, 0, now(), now()) ON CONFLICT (tenant_id, compute_instance_id) DO UPDATE SET owned_by = EXCLUDED.owned_by, purpose = EXCLUDED.purpose, compute_offering_id = EXCLUDED.compute_offering_id, compute_node_id = COALESCE(EXCLUDED.compute_node_id, compute_instance.compute_node_id), vcpu = EXCLUDED.vcpu, memory_mb = EXCLUDED.memory_mb, disk_mb = EXCLUDED.disk_mb, assurance_level = EXCLUDED.assurance_level, state = EXCLUDED.state, expires_at = EXCLUDED.expires_at, renewed_until = EXCLUDED.renewed_until, endpoints = EXCLUDED.endpoints, metrics = EXCLUDED.metrics, workspace_ref = EXCLUDED.workspace_ref, last_failure = EXCLUDED.last_failure, version = compute_instance.version + 1, updated_at = now()";
+const UPSERT_INSTANCE_SQL: &str = "INSERT INTO compute_instance (tenant_id, compute_instance_id, owned_by, purpose, compute_offering_id, compute_node_id, project_id, vcpu, memory_mb, disk_mb, assurance_level, state, expires_at, renewed_until, endpoints, metrics, workspace_ref, last_failure, version, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::timestamptz, $14::timestamptz, $15, $16, $17, $18, 0, now(), now()) ON CONFLICT (tenant_id, compute_instance_id) DO UPDATE SET owned_by = EXCLUDED.owned_by, purpose = EXCLUDED.purpose, compute_offering_id = EXCLUDED.compute_offering_id, compute_node_id = COALESCE(EXCLUDED.compute_node_id, compute_instance.compute_node_id), project_id = EXCLUDED.project_id, vcpu = EXCLUDED.vcpu, memory_mb = EXCLUDED.memory_mb, disk_mb = EXCLUDED.disk_mb, assurance_level = EXCLUDED.assurance_level, state = EXCLUDED.state, expires_at = EXCLUDED.expires_at, renewed_until = EXCLUDED.renewed_until, endpoints = EXCLUDED.endpoints, metrics = EXCLUDED.metrics, workspace_ref = EXCLUDED.workspace_ref, last_failure = EXCLUDED.last_failure, version = compute_instance.version + 1, updated_at = now()";
 const EXPIRED_INSTANCE_FILTER: &str = "state = 'active' AND expires_at IS NOT NULL AND expires_at < $1::timestamptz AND deleted_at IS NULL ORDER BY expires_at ASC, compute_instance_id ASC LIMIT $2";
 
 #[allow(clippy::too_many_arguments)]
@@ -89,6 +90,7 @@ pub async fn upsert_instance(
     purpose: &str,
     offering_id: Option<&str>,
     node_id: Option<&str>,
+    project_id: Option<&str>,
     vcpu: i32,
     memory_mb: i64,
     disk_mb: i64,
@@ -108,6 +110,7 @@ pub async fn upsert_instance(
         .bind(purpose)
         .bind(offering_id)
         .bind(node_id)
+        .bind(project_id)
         .bind(vcpu)
         .bind(memory_mb)
         .bind(disk_mb)

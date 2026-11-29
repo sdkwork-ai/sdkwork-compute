@@ -8,6 +8,7 @@ pub mod instance;
 pub mod node;
 pub mod port;
 pub mod provisioning;
+pub mod quota;
 pub mod runtime_operation;
 
 use sqlx::PgPool;
