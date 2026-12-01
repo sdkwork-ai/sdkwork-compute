@@ -24,15 +24,12 @@ references; node and instance state lives here.
 
 ## Initialization state
 
-The module uses `baselineStrategy: baseline-plus-migrations`:
+This module is in **initialization state** for greenfield deployments:
 
-1. **Baseline** — `database/ddl/baseline/postgres/0001_compute_baseline.sql` is the
-   authoritative greenfield DDL snapshot for the original 5-table schema.
-2. **Migrations** — `database/migrations/postgres/` carries ordered
-   post-baseline changes for already-initialized environments, including the
-   20261129 tenant/project quota and instance-project migration. `autoMigrate`
-   is disabled; release workflows run `pnpm db:migrate` explicitly.
+1. **Baseline** — `database/ddl/baseline/{engine}/0001_compute_baseline.sql` contains the full DDL snapshot.
+2. **Migrations** — `database/migrations/{engine}/` is reserved for post-GA incremental schema changes only. It is intentionally empty at initialization.
 3. **Drift** — run `pnpm db:drift:check` before release.
+
 
 ## Engine And Lifecycle
 
@@ -47,4 +44,17 @@ current 6-table `0.2.0` contract.
 pnpm db:validate
 pnpm db:materialize:contract
 pnpm db:plan
+```
+
+## Commands
+
+```bash
+pnpm run db:validate
+pnpm run db:materialize:contract
+pnpm run db:plan
+pnpm run db:init
+pnpm run db:migrate
+pnpm run db:seed
+pnpm run db:status
+pnpm run db:drift:check
 ```
