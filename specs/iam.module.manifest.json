@@ -15,7 +15,8 @@
         "action": "provision",
         "status": "active",
         "since": "1.0.0",
-        "replacementCode": null
+        "replacementCode": null,
+        "group": "compute.compute_compute"
       },
       {
         "code": "compute.runtime.read",
@@ -24,7 +25,8 @@
         "action": "read",
         "status": "active",
         "since": "1.0.0",
-        "replacementCode": null
+        "replacementCode": null,
+        "group": "compute.compute_runtime"
       },
       {
         "code": "compute.runtime.authorize",
@@ -33,7 +35,8 @@
         "action": "authorize",
         "status": "active",
         "since": "1.0.0",
-        "replacementCode": null
+        "replacementCode": null,
+        "group": "compute.compute_runtime"
       },
       {
         "code": "compute.workload.authorize",
@@ -42,10 +45,40 @@
         "action": "authorize",
         "status": "active",
         "since": "1.0.0",
-        "replacementCode": null
+        "replacementCode": null,
+        "group": "compute.compute_workload"
       }
     ],
-    "openapiAuthorities": []
+    "openapiAuthorities": [],
+    "groups": [
+      {
+        "code": "compute.compute_compute",
+        "name": "Compute",
+        "description": "Permission bundle owned by compute for compute",
+        "kind": "feature",
+        "status": "active",
+        "since": "1.0.0",
+        "replacementGroup": null
+      },
+      {
+        "code": "compute.compute_runtime",
+        "name": "Runtime",
+        "description": "Permission bundle owned by compute for runtime",
+        "kind": "feature",
+        "status": "active",
+        "since": "1.0.0",
+        "replacementGroup": null
+      },
+      {
+        "code": "compute.compute_workload",
+        "name": "Workload",
+        "description": "Permission bundle owned by compute for workload",
+        "kind": "feature",
+        "status": "active",
+        "since": "1.0.0",
+        "replacementGroup": null
+      }
+    ]
   },
   "roles": {
     "domainStandardRoles": [],
