@@ -33,8 +33,9 @@ operation is rejected and no eligible node returns `NoCapacity`.
 
 The PostgreSQL repository locks candidate node rows before counting reserved
 instance capacity, so concurrent provisioning requests cannot oversell a node
-when they use this path. Platform-shared nodes use tenant `0` and account for
-all tenant instances on the shared node. Docker Create requests reserve disk
+when they use this path. Candidate nodes and capacity accounting are bound to
+the request's verified tenant: a tenant-scoped provisioning request never
+borrows a platform-shared tenant `0` node. Docker Create requests reserve disk
 capacity in Compute while leaving the runtime provider `disk_bytes` unset,
 because Docker does not implement disk provisioning through this port.
 

@@ -13,5 +13,6 @@
     "db:drift:check": "cargo run --manifest-path ../sdkwork-database/Cargo.toml -p sdkwork-database-cli -- --app-root . drift-check",
     "db:materialize:contract": "node ../sdkwork-specs/tools/materialize-database-contract-from-baseline.mjs --root . --baseline database/ddl/baseline/postgres/0001_compute_baseline.sql --module-id compute --owner sdkwork-runtime-platform --prefixes compute_ --engines postgres",
     "db:bootstrap": "node scripts/bootstrap-database.mjs"
-  }
+  },
+  "packageManager": "pnpm@12.29.0"
 }

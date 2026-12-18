@@ -513,7 +513,29 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn provisioning_uses_platform_shared_nodes_but_rejects_duplicate_consumer() {
+    async fn provisioning_rejects_duplicate_consumer_within_the_verified_tenant() {
+        let repo = Arc::new(InMemoryComputeRepository::new());
+        let service = ComputeService::new(Arc::clone(&repo) as Arc<dyn ComputeRepository>);
+        service
+            .register_node(make_node("20", "tenant-node", "active"))
+            .await
+            .expect("tenant node registration succeeds");
+
+        let first = make_provision_request("operation-shared-1", "20");
+        service
+            .provision(first.clone())
+            .await
+            .expect("tenant placement succeeds");
+        let mut duplicate = make_provision_request("operation-shared-2", "20");
+        duplicate.consumer_ref = first.consumer_ref;
+        assert!(matches!(
+            service.provision(duplicate).await,
+            Err(ComputeRepositoryError::ProvisioningConflict)
+        ));
+    }
+
+    #[tokio::test]
+    async fn provisioning_does_not_borrow_a_platform_shared_node() {
         let repo = Arc::new(InMemoryComputeRepository::new());
         let service = ComputeService::new(Arc::clone(&repo) as Arc<dyn ComputeRepository>);
         service
@@ -521,17 +543,11 @@ mod tests {
             .await
             .expect("shared node registration succeeds");
 
-        let first = make_provision_request("operation-shared-1", "20");
-        service
-            .provision(first.clone())
+        let error = service
+            .provision(make_provision_request("operation-shared-1", "20"))
             .await
-            .expect("shared placement succeeds");
-        let mut duplicate = make_provision_request("operation-shared-2", "20");
-        duplicate.consumer_ref = first.consumer_ref;
-        assert!(matches!(
-            service.provision(duplicate).await,
-            Err(ComputeRepositoryError::ProvisioningConflict)
-        ));
+            .expect_err("a tenant must not borrow a platform-shared node");
+        assert!(matches!(error, ComputeRepositoryError::NoCapacity));
     }
 
     #[tokio::test]

@@ -58,7 +58,7 @@ pub async fn provision(
     let mut selected_node = None;
     for candidate in node_rows {
         let occupied = sqlx::query(
-        "SELECT count(*)::BIGINT AS units, COALESCE(sum(vcpu), 0)::BIGINT AS vcpu, COALESCE(sum(memory_mb), 0)::BIGINT AS memory_mb, COALESCE(sum(disk_mb), 0)::BIGINT AS disk_mb FROM compute_instance WHERE compute_node_id = $1 AND deleted_at IS NULL AND state IN ('requested', 'provisioning', 'active', 'suspended') AND ($2 = '0' OR tenant_id = $2)",
+        "SELECT count(*)::BIGINT AS units, COALESCE(sum(vcpu), 0)::BIGINT AS vcpu, COALESCE(sum(memory_mb), 0)::BIGINT AS memory_mb, COALESCE(sum(disk_mb), 0)::BIGINT AS disk_mb FROM compute_instance WHERE compute_node_id = $1 AND deleted_at IS NULL AND state IN ('requested', 'provisioning', 'active', 'suspended') AND tenant_id = $2",
         )
         .bind(&candidate.node_id)
         .bind(&candidate.tenant_id)
@@ -187,7 +187,7 @@ async fn select_nodes(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     request: &ComputeProvisionRequest,
 ) -> Result<Vec<node::ComputeNodeRow>, ComputeRepositoryError> {
-    let rows = sqlx::query_as::<_, node::ComputeNodeRow>("SELECT tenant_id, compute_node_id AS node_id, display_name, node_kind, dispatch_endpoint, region, assurance_capabilities, capacity_vcpu, capacity_memory_mb, capacity_disk_mb, max_units, status, last_heartbeat_at::text AS last_heartbeat_at, health_state, metadata, version, created_at::text AS created_at, updated_at::text AS updated_at, deleted_at::text AS deleted_at FROM compute_node WHERE (tenant_id = $1 OR tenant_id = '0') AND status = 'active' AND deleted_at IS NULL AND ($2::text IS NULL OR compute_node_id = $2) AND ($3::text IS NULL OR node_kind = $3) AND ($4::text IS NULL OR region = $4) ORDER BY max_units DESC, compute_node_id FOR UPDATE")
+    let rows = sqlx::query_as::<_, node::ComputeNodeRow>("SELECT tenant_id, compute_node_id AS node_id, display_name, node_kind, dispatch_endpoint, region, assurance_capabilities, capacity_vcpu, capacity_memory_mb, capacity_disk_mb, max_units, status, last_heartbeat_at::text AS last_heartbeat_at, health_state, metadata, version, created_at::text AS created_at, updated_at::text AS updated_at, deleted_at::text AS deleted_at FROM compute_node WHERE tenant_id = $1 AND status = 'active' AND deleted_at IS NULL AND ($2::text IS NULL OR compute_node_id = $2) AND ($3::text IS NULL OR node_kind = $3) AND ($4::text IS NULL OR region = $4) ORDER BY max_units DESC, compute_node_id FOR UPDATE")
         .bind(&request.tenant_id)
         .bind(request.node_id.as_deref())
         .bind(request.node_kind.as_deref().or(Some(request.provider_type.as_str())))

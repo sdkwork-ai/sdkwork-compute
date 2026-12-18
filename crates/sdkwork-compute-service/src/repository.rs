@@ -258,7 +258,7 @@ impl ComputeRepository for InMemoryComputeRepository {
         let mut candidates: Vec<&ComputeNode> = nodes
             .values()
             .filter(|node| {
-                (node.tenant_id == request.tenant_id || node.tenant_id == "0")
+                node.tenant_id == request.tenant_id
                     && node.is_scheduler_eligible()
                     && request
                         .node_id
@@ -286,7 +286,7 @@ impl ComputeRepository for InMemoryComputeRepository {
                 .values()
                 .filter(|instance| {
                     instance.node_id.as_deref() == Some(node.node_id.as_str())
-                        && (node.tenant_id == "0" || instance.tenant_id == node.tenant_id)
+                        && instance.tenant_id == node.tenant_id
                         && matches!(
                             instance.state.as_str(),
                             "requested" | "provisioning" | "active" | "suspended"
