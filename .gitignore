@@ -44,3 +44,6 @@ temp/
 .next/
 coverage/
 build/
+
+# IDE and package-manager local state
+.pnpm-store/
