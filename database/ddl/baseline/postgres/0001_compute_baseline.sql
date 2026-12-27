@@ -407,3 +407,8 @@ CREATE TABLE compute_resource_quota (
 COMMENT ON TABLE compute_resource_quota IS 'Compute-owned tenant-wide or project-scoped concurrent resource allocation limits';
 COMMENT ON COLUMN compute_resource_quota.max_memory_mb IS 'Maximum concurrently reserved memory in mebibytes';
 COMMENT ON COLUMN compute_resource_quota.max_disk_mb IS 'Maximum concurrently reserved disk in mebibytes';
+
+-- Reference/FK and tenant-scope supporting indexes (DATABASE_SPEC.md section 10.1,
+-- DB180; baseline parity with 20261130_compute_reference_indexes).
+CREATE INDEX IF NOT EXISTS idx_compute_runtime_operation_task_tenant_id_instance_id
+    ON compute_runtime_operation_task (tenant_id, instance_id);
