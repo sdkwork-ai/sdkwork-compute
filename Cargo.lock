@@ -2133,6 +2133,7 @@ dependencies = [
  "sdkwork-compute-service",
  "sdkwork-compute-service-host",
  "sdkwork-iam-web-adapter",
+ "sdkwork-routes-compute-app-api",
  "sdkwork-routes-compute-internal-api",
  "sdkwork-web-bootstrap",
  "sdkwork-web-core",
@@ -2413,6 +2414,23 @@ name = "sdkwork-id-core"
 version = "0.1.0"
 dependencies = [
  "uuid",
+]
+
+[[package]]
+name = "sdkwork-routes-compute-app-api"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "http-body-util",
+ "sdkwork-compute-service",
+ "sdkwork-utils-rust",
+ "sdkwork-web-core",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower",
+ "tracing",
 ]
 
 [[package]]

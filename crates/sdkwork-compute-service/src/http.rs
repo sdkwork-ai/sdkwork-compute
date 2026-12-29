@@ -300,6 +300,11 @@ async fn put_node(
         node_kind: body.node_kind,
         dispatch_endpoint: body.dispatch_endpoint,
         region: body.region,
+        availability_zone: None,
+        architecture: "x86_64".to_string(),
+        pool_id: None,
+        gpu_count: 0,
+        gpu_type: None,
         assurance_capabilities: body.assurance_capabilities,
         capacity_vcpu: body.capacity_vcpu,
         capacity_memory_mb: body.capacity_memory_mb,
@@ -391,13 +396,26 @@ async fn post_instance(
         offering_id: body.offering_id,
         node_id: None,
         project_id: None,
+        availability_zone: None,
+        architecture: "x86_64".to_string(),
+        image_id: None,
+        provider_instance_id: None,
+        provider_type: "docker".to_string(),
         vcpu: body.vcpu,
         memory_mb: body.memory_mb,
         disk_mb: body.disk_mb,
+        gpu_count: 0,
+        gpu_type: None,
         assurance_level: body.assurance_level,
-        state: "requested".to_string(),
+        state: "pending".to_string(),
+        state_reason: None,
+        termination_protection: false,
+        tags: Value::Object(serde_json::Map::new()),
         expires_at: None,
         renewed_until: None,
+        launched_at: None,
+        stopped_at: None,
+        terminated_at: None,
         endpoints: Vec::new(),
         metrics: Value::Object(serde_json::Map::new()),
         workspace_ref: None,
@@ -1117,7 +1135,7 @@ mod tests {
         let response = app.clone().oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::ACCEPTED);
         let payload = to_bytes(response).await;
-        assert_eq!(payload["data"]["item"]["instance"]["state"], "provisioning");
+        assert_eq!(payload["data"]["item"]["instance"]["state"], "pending");
 
         let request = Request::builder()
             .method("GET")
@@ -1153,6 +1171,7 @@ mod tests {
                 max_vcpu: 1,
                 max_memory_mb: 512,
                 max_disk_mb: 1024,
+                max_gpu_count: 0,
             })
             .await
             .expect("configure project quota");

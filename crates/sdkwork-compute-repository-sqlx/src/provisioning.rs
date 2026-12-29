@@ -58,7 +58,7 @@ pub async fn provision(
     let mut selected_node = None;
     for candidate in node_rows {
         let occupied = sqlx::query(
-        "SELECT count(*)::BIGINT AS units, COALESCE(sum(vcpu), 0)::BIGINT AS vcpu, COALESCE(sum(memory_mb), 0)::BIGINT AS memory_mb, COALESCE(sum(disk_mb), 0)::BIGINT AS disk_mb FROM compute_instance WHERE compute_node_id = $1 AND deleted_at IS NULL AND state IN ('requested', 'provisioning', 'active', 'suspended') AND tenant_id = $2",
+        "SELECT count(*)::BIGINT AS units, COALESCE(sum(vcpu), 0)::BIGINT AS vcpu, COALESCE(sum(memory_mb), 0)::BIGINT AS memory_mb, COALESCE(sum(disk_mb), 0)::BIGINT AS disk_mb, COALESCE(sum(gpu_count), 0)::BIGINT AS gpu_count FROM compute_instance WHERE compute_node_id = $1 AND deleted_at IS NULL AND state IN ('pending', 'running', 'stopping', 'stopped') AND tenant_id = $2",
         )
         .bind(&candidate.node_id)
         .bind(&candidate.tenant_id)
@@ -77,10 +77,14 @@ pub async fn provision(
         let used_disk: i64 = occupied.try_get("disk_mb").map_err(|error| {
             ComputeRepositoryError::operation_failed("provision_capacity", error)
         })?;
+        let used_gpu: i64 = occupied.try_get("gpu_count").map_err(|error| {
+            ComputeRepositoryError::operation_failed("provision_capacity", error)
+        })?;
         if units < i64::from(candidate.max_units)
             && used_vcpu + i64::from(request.vcpu) <= i64::from(candidate.capacity_vcpu)
             && used_memory + request.memory_mb <= candidate.capacity_memory_mb
             && used_disk + request.disk_mb <= candidate.capacity_disk_mb
+            && used_gpu + i64::from(request.gpu_count) <= i64::from(candidate.gpu_count)
         {
             selected_node = Some(candidate);
             break;
@@ -119,22 +123,36 @@ pub async fn provision(
     if !matches!(effective_target.as_str(), "in_process" | "cloud" | "host") {
         return Err(ComputeRepositoryError::InvalidRuntimeOperation);
     }
-    let instance_sql = "INSERT INTO compute_instance (tenant_id, compute_instance_id, owned_by, purpose, compute_node_id, project_id, vcpu, memory_mb, disk_mb, assurance_level, state, version, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'provisioning', 0, now(), now())";
+    let instance_sql = "INSERT INTO compute_instance (tenant_id, compute_instance_id, owned_by, purpose, compute_offering_id, compute_node_id, project_id, availability_zone, architecture, image_id, provider_instance_id, provider_type, vcpu, memory_mb, disk_mb, gpu_count, gpu_type, assurance_level, state, state_reason, termination_protection, tags, launched_at, stopped_at, terminated_at, version, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULL, $11, $12, $13, $14, $15, $16, $17, 'pending', 'launch_requested', FALSE, $18, NULL, NULL, NULL, 0, now(), now())";
     sqlx::query(instance_sql)
         .bind(&request.tenant_id)
         .bind(&request.instance_id)
         .bind(&request.subject_id)
         .bind(&request.purpose)
+        .bind(request.offering_id.as_deref())
         .bind(&node_row.node_id)
         .bind(request.project_id.as_deref())
+        .bind(
+            request
+                .availability_zone
+                .as_deref()
+                .or(node_row.availability_zone.as_deref()),
+        )
+        .bind(&request.architecture)
+        .bind(request.image_id.as_deref())
+        .bind(&request.provider_type)
         .bind(request.vcpu)
         .bind(request.memory_mb)
         .bind(request.disk_mb)
+        .bind(request.gpu_count)
+        .bind(request.gpu_type.as_deref())
         .bind(&request.assurance_level)
+        .bind(&request.tags)
         .execute(&mut *transaction)
         .await
         .map_err(|error| ComputeRepositoryError::operation_failed("provision_instance", error))?;
     let allocation_sql = "INSERT INTO compute_allocation (tenant_id, compute_allocation_id, consumer_domain, consumer_ref, compute_instance_id, compute_node_id, requested_target, effective_target, allocation_state, lease_owner, lease_expires_at, fencing_generation, is_current, version, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'allocating', $9, $10::timestamptz, 0, TRUE, 0, now(), now())";
+
     sqlx::query(allocation_sql)
         .bind(&request.tenant_id)
         .bind(&request.allocation_id)
@@ -187,11 +205,15 @@ async fn select_nodes(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     request: &ComputeProvisionRequest,
 ) -> Result<Vec<node::ComputeNodeRow>, ComputeRepositoryError> {
-    let rows = sqlx::query_as::<_, node::ComputeNodeRow>("SELECT tenant_id, compute_node_id AS node_id, display_name, node_kind, dispatch_endpoint, region, assurance_capabilities, capacity_vcpu, capacity_memory_mb, capacity_disk_mb, max_units, status, last_heartbeat_at::text AS last_heartbeat_at, health_state, metadata, version, created_at::text AS created_at, updated_at::text AS updated_at, deleted_at::text AS deleted_at FROM compute_node WHERE tenant_id = $1 AND status = 'active' AND deleted_at IS NULL AND ($2::text IS NULL OR compute_node_id = $2) AND ($3::text IS NULL OR node_kind = $3) AND ($4::text IS NULL OR region = $4) ORDER BY max_units DESC, compute_node_id FOR UPDATE")
+    let rows = sqlx::query_as::<_, node::ComputeNodeRow>("SELECT tenant_id, compute_node_id AS node_id, display_name, node_kind, dispatch_endpoint, region, availability_zone, architecture, pool_id, gpu_count, gpu_type, assurance_capabilities, capacity_vcpu, capacity_memory_mb, capacity_disk_mb, max_units, status, last_heartbeat_at::text AS last_heartbeat_at, health_state, metadata, version, created_at::text AS created_at, updated_at::text AS updated_at, deleted_at::text AS deleted_at FROM compute_node WHERE tenant_id = $1 AND status = 'active' AND deleted_at IS NULL AND ($2::text IS NULL OR compute_node_id = $2) AND ($3::text IS NULL OR node_kind = $3) AND ($4::text IS NULL OR region = $4) AND ($5::text IS NULL OR availability_zone = $5) AND architecture = $6 AND gpu_count >= $7 AND ($8::text IS NULL OR gpu_type = $8) ORDER BY max_units DESC, compute_node_id FOR UPDATE")
         .bind(&request.tenant_id)
         .bind(request.node_id.as_deref())
         .bind(request.node_kind.as_deref().or(Some(request.provider_type.as_str())))
         .bind(request.region.as_deref())
+        .bind(request.availability_zone.as_deref())
+        .bind(&request.architecture)
+        .bind(request.gpu_count)
+        .bind(request.gpu_type.as_deref())
         .fetch_all(&mut **transaction)
         .await
         .map_err(|error| ComputeRepositoryError::operation_failed("provision_nodes", error))?;
@@ -214,7 +236,7 @@ async fn load_existing(
         .await
         .map_err(|error| ComputeRepositoryError::operation_failed("provision_task_read", error))?
         .ok_or(ComputeRepositoryError::ProvisioningConflict)?;
-    let instance_row = sqlx::query_as::<_, instance::ComputeInstanceRow>("SELECT tenant_id, compute_instance_id AS instance_id, owned_by, purpose, compute_offering_id AS offering_id, compute_node_id AS node_id, project_id, vcpu, memory_mb, disk_mb, assurance_level, state, expires_at::text AS expires_at, renewed_until::text AS renewed_until, endpoints, metrics, workspace_ref, last_failure, version, created_at::text AS created_at, updated_at::text AS updated_at, deleted_at::text AS deleted_at FROM compute_instance WHERE tenant_id = $1 AND compute_instance_id = $2")
+    let instance_row = sqlx::query_as::<_, instance::ComputeInstanceRow>("SELECT tenant_id, compute_instance_id AS instance_id, owned_by, purpose, compute_offering_id AS offering_id, compute_node_id AS node_id, project_id, availability_zone, architecture, image_id, provider_instance_id, provider_type, vcpu, memory_mb, disk_mb, gpu_count, gpu_type, assurance_level, state, state_reason, termination_protection, tags, expires_at::text AS expires_at, renewed_until::text AS renewed_until, launched_at::text AS launched_at, stopped_at::text AS stopped_at, terminated_at::text AS terminated_at, endpoints, metrics, workspace_ref, last_failure, version, created_at::text AS created_at, updated_at::text AS updated_at, deleted_at::text AS deleted_at FROM compute_instance WHERE tenant_id = $1 AND compute_instance_id = $2")
         .bind(&request.tenant_id).bind(&request.instance_id).fetch_optional(pool).await
         .map_err(|error| ComputeRepositoryError::operation_failed("provision_instance_read", error))?
         .ok_or(ComputeRepositoryError::ProvisioningConflict)?;

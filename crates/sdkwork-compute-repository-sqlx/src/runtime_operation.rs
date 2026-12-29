@@ -16,6 +16,57 @@ use crate::{ComputeRepositoryError, RepoResult};
 const TASK_COLUMNS: &str = "tenant_id, operation_id, task_id, request_json, state, observation_json, failure_code, failure_operation, lease_generation, attempts, worker_id, (EXTRACT(EPOCH FROM lease_expires_at) * 1000)::BIGINT AS lease_expires_at_unix_ms";
 const TASK_RETURNING_COLUMNS: &str = "task.tenant_id, task.operation_id, task.task_id, task.request_json, task.state, task.observation_json, task.failure_code, task.failure_operation, task.lease_generation, task.attempts, task.worker_id, (EXTRACT(EPOCH FROM task.lease_expires_at) * 1000)::BIGINT AS lease_expires_at_unix_ms";
 
+pub(crate) async fn find_by_identity_tx(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant_id: &str,
+    operation_id: &str,
+    idempotency_key: &str,
+) -> RepoResult<Option<RuntimeOperationTask>> {
+    let rows = sqlx::query(&format!(
+        "SELECT {TASK_COLUMNS} FROM compute_runtime_operation_task WHERE tenant_id = $1 AND (operation_id = $2 OR idempotency_key = $3) FOR UPDATE"
+    ))
+    .bind(tenant_id)
+    .bind(operation_id)
+    .bind(idempotency_key)
+    .fetch_all(&mut **transaction)
+    .await?;
+    if rows.len() > 1 {
+        return Err(invalid_task_data(
+            "runtime task operation/idempotency uniqueness invariant violated",
+        ));
+    }
+    rows.into_iter().next().map(row_to_task).transpose()
+}
+
+pub(crate) async fn insert_new_tx(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id_generator: &dyn IdGenerator,
+    request: &RuntimeOperationRequest,
+) -> RepoResult<RuntimeOperationTask> {
+    let id = id_generator
+        .next_id()
+        .map_err(|error| ComputeRepositoryError::IdProviderFailure(error.to_string()))?
+        .parse::<i64>()
+        .map_err(|error| ComputeRepositoryError::IdProviderFailure(error.to_string()))?;
+    let request_json = serde_json::to_value(request)
+        .map_err(|error| ComputeRepositoryError::SerializationFailure(error.to_string()))?;
+    let row = sqlx::query(&format!(
+        "INSERT INTO compute_runtime_operation_task (id, tenant_id, operation_id, idempotency_key, task_id, instance_id, node_id, request_json, state, lease_generation, attempts, deadline_at, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'queued', 0, 0, to_timestamp($9::DOUBLE PRECISION / 1000), clock_timestamp(), clock_timestamp()) RETURNING {TASK_RETURNING_COLUMNS}"
+    ))
+    .bind(id)
+    .bind(&request.context.tenant_id)
+    .bind(&request.context.operation_id)
+    .bind(&request.context.idempotency_key)
+    .bind(&request.context.task_id)
+    .bind(&request.instance_id)
+    .bind(&request.node_id)
+    .bind(request_json)
+    .bind(request.context.deadline_unix_ms)
+    .fetch_one(&mut **transaction)
+    .await?;
+    row_to_task(row)
+}
+
 pub async fn enqueue(
     pool: &PgPool,
     id_generator: &dyn IdGenerator,
@@ -200,11 +251,13 @@ pub async fn complete(
     if updated.rows_affected() != 1 {
         return Ok(false);
     }
-    if let Some((instance_state, allocation_state)) =
+    if let Some((instance_state, allocation_state, state_reason)) =
         successful_lifecycle_state(&claim.request, observation)
     {
-        sqlx::query("UPDATE compute_instance SET state = $1, version = version + 1, updated_at = clock_timestamp() WHERE tenant_id = $2 AND compute_instance_id = $3 AND deleted_at IS NULL")
+        sqlx::query("UPDATE compute_instance SET state = $1, state_reason = $2, provider_instance_id = COALESCE($3, provider_instance_id), launched_at = CASE WHEN $1 = 'running' THEN COALESCE(launched_at, clock_timestamp()) ELSE launched_at END, stopped_at = CASE WHEN $1 = 'stopped' THEN clock_timestamp() WHEN $1 = 'running' THEN NULL ELSE stopped_at END, terminated_at = CASE WHEN $1 = 'terminated' THEN clock_timestamp() ELSE terminated_at END, last_failure = CASE WHEN $1 = 'failed' THEN last_failure ELSE NULL END, version = version + 1, updated_at = clock_timestamp() WHERE tenant_id = $4 AND compute_instance_id = $5 AND deleted_at IS NULL")
             .bind(instance_state)
+            .bind(state_reason)
+            .bind(observation.provider_instance_id.as_deref())
             .bind(&claim.tenant_id)
             .bind(&claim.request.instance_id)
             .execute(&mut *transaction)
@@ -248,7 +301,8 @@ pub async fn fail(
         return Ok(false);
     }
     if failure != RuntimeProviderError::OutcomeUnknown {
-        sqlx::query("UPDATE compute_instance SET state = 'failed', version = version + 1, updated_at = clock_timestamp() WHERE tenant_id = $1 AND compute_instance_id = $2 AND deleted_at IS NULL")
+        sqlx::query("UPDATE compute_instance SET state = 'failed', state_reason = 'provider_failure', last_failure = $1, version = version + 1, updated_at = clock_timestamp() WHERE tenant_id = $2 AND compute_instance_id = $3 AND deleted_at IS NULL")
+            .bind(failure_code(failure))
             .bind(&claim.tenant_id)
             .bind(&claim.request.instance_id)
             .execute(&mut *transaction)
@@ -267,37 +321,53 @@ pub async fn fail(
 fn successful_lifecycle_state(
     request: &RuntimeOperationRequest,
     observation: &RuntimeOperationObservation,
-) -> Option<(&'static str, &'static str)> {
+) -> Option<(&'static str, &'static str, &'static str)> {
     let applied = matches!(
         observation.outcome,
         RuntimeOperationOutcome::Applied | RuntimeOperationOutcome::AlreadyApplied
     );
-    if !applied {
+    if !applied && !matches!(request.operation, RuntimeOperation::Inspect) {
         return None;
     }
     match (&request.operation, observation.state) {
         (
             RuntimeOperation::Create(_),
             RuntimeObservedState::Created | RuntimeObservedState::Running,
-        )
-        | (RuntimeOperation::Start, RuntimeObservedState::Running)
-        | (RuntimeOperation::Restart, RuntimeObservedState::Running) => Some(("active", "active")),
-        (RuntimeOperation::Stop, RuntimeObservedState::Paused | RuntimeObservedState::Exited)
-        | (
-            RuntimeOperation::Inspect,
+        ) => Some(("running", "active", "launch_completed")),
+        (RuntimeOperation::Start, RuntimeObservedState::Running) => {
+            Some(("running", "active", "started"))
+        }
+        (RuntimeOperation::Restart, RuntimeObservedState::Running) => {
+            Some(("running", "active", "rebooted"))
+        }
+        (
+            RuntimeOperation::Stop | RuntimeOperation::Inspect,
             RuntimeObservedState::Paused | RuntimeObservedState::Exited,
-        ) => Some(("suspended", "active")),
+        ) => Some(("stopped", "active", "stopped")),
+        (
+            RuntimeOperation::Inspect,
+            RuntimeObservedState::Created | RuntimeObservedState::Running,
+        ) => Some(("running", "active", "observed_running")),
+        (RuntimeOperation::Inspect, RuntimeObservedState::Restarting) => {
+            Some(("running", "active", "observed_restarting"))
+        }
+        (RuntimeOperation::Inspect, RuntimeObservedState::Removing) => {
+            Some(("shutting_down", "releasing", "observed_removing"))
+        }
+        (RuntimeOperation::Inspect, RuntimeObservedState::Dead) => {
+            Some(("failed", "failed", "observed_dead"))
+        }
         (
             RuntimeOperation::Delete,
             RuntimeObservedState::Removing
             | RuntimeObservedState::Exited
             | RuntimeObservedState::Dead,
-        ) => Some(("terminated", "released")),
+        ) => Some(("terminated", "released", "terminated")),
         _ => None,
     }
 }
 
-fn row_to_task(row: sqlx::postgres::PgRow) -> RepoResult<RuntimeOperationTask> {
+pub(crate) fn row_to_task(row: sqlx::postgres::PgRow) -> RepoResult<RuntimeOperationTask> {
     let request: RuntimeOperationRequest = serde_json::from_value(
         row.try_get::<serde_json::Value, _>("request_json")?,
     )

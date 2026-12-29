@@ -322,6 +322,7 @@ async fn postgres_quota_enforcement_serializes_project_and_tenant_reservations()
             max_vcpu: 2,
             max_memory_mb: 256,
             max_disk_mb: 1024,
+            max_gpu_count: 0,
         })
         .await
         .expect("configure project quota");
@@ -369,6 +370,7 @@ async fn postgres_quota_enforcement_serializes_project_and_tenant_reservations()
             max_vcpu: 4,
             max_memory_mb: 512,
             max_disk_mb: 2048,
+            max_gpu_count: 0,
         })
         .await
         .expect("configure tenant quota");
@@ -407,6 +409,13 @@ fn provision_request(operation_id: &str) -> ComputeProvisionRequest {
         memory_mb: 256,
         disk_mb: 1024,
         image: format!("registry.example/app@sha256:{}", "a".repeat(64)),
+        offering_id: None,
+        image_id: None,
+        availability_zone: None,
+        architecture: "x86_64".to_owned(),
+        gpu_count: 0,
+        gpu_type: None,
+        tags: serde_json::json!({}),
         command: vec!["serve".to_owned()],
         labels: Default::default(),
         deadline_unix_ms: unix_time_millis() + 60_000,

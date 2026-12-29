@@ -2,7 +2,7 @@ schema_version: 1
 kind: sdkwork.database.schema
 database_role: authoritative-server
 module_id: compute
-contract_version: 0.2.0
+contract_version: 0.3.0
 owner_team: sdkwork-runtime-platform
 compliance_level: L2
 engines:
@@ -40,3 +40,9 @@ tables:
     lifecycle_status: active
     owner: sdkwork-runtime-platform
     description: Durable idempotent runtime operation, worker lease/fencing, and correlated provider result owned by Compute.
+  - name: compute_resource_pool
+    lifecycle_status: active
+    owner: sdkwork-runtime-platform
+  - name: compute_image
+    lifecycle_status: active
+    owner: sdkwork-runtime-platform

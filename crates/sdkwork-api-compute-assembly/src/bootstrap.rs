@@ -13,7 +13,10 @@ use sdkwork_compute_service_host::{
 use sdkwork_iam_web_adapter::{
     iam_web_request_context_resolver_from_env_for_audiences, IamWebRequestContextResolver,
 };
-use sdkwork_routes_compute_internal_api::{gateway_mount_business, gateway_route_manifest};
+use sdkwork_routes_compute_internal_api::gateway_mount_business;
+
+use crate::context::ComputeDomainContextInjector;
+use crate::route_manifest::compute_api_route_manifest;
 use sdkwork_web_bootstrap::{ApiAssemblyContribution, ReadinessCheck, ReadinessFuture, WebModule};
 use sdkwork_web_core::{
     HttpRouteManifest, WebAuthLevel, WebRequestContextResolver, WebRequestPrincipal, WebSubjectType,
@@ -50,11 +53,19 @@ async fn assemble_service_host(host: ComputeServiceHost) -> Result<ApiAssembly, 
         .map_err(|error| format!("Compute IAM resolver bootstrap failed: {error}"))?;
     let authenticator: Arc<dyn ComputeRequestAuthenticator> =
         Arc::new(IamComputeAuthenticator { resolver });
-    let router = gateway_mount_business(AuthenticatedComputeHttpState {
+    let app_router = sdkwork_routes_compute_app_api::assembly_business_router(
+        sdkwork_routes_compute_app_api::AppState {
+            service: compute.clone(),
+        },
+    );
+    let internal_router = gateway_mount_business(AuthenticatedComputeHttpState {
         compute,
         authenticator,
     });
-    let route_manifest = gateway_route_manifest();
+    let router = axum::Router::new()
+        .merge(app_router)
+        .merge(internal_router);
+    let route_manifest = compute_api_route_manifest();
     let readiness_check: Arc<dyn ReadinessCheck> = Arc::new(PgReadiness {
         pool: pool.clone(),
         _service_host: Arc::new(host),
@@ -64,7 +75,7 @@ async fn assemble_service_host(host: ComputeServiceHost) -> Result<ApiAssembly, 
         TITLE,
         router,
         route_manifest,
-        Vec::new(),
+        vec![Arc::new(ComputeDomainContextInjector)],
         readiness_check,
     )?;
     Ok(ApiAssembly { contribution, pool })
@@ -77,7 +88,7 @@ pub fn web_module(contribution: ApiAssemblyContribution) -> WebModule {
 
 /// Returns the complete route inventory published by the route owner.
 pub fn route_manifest() -> HttpRouteManifest {
-    gateway_route_manifest()
+    compute_api_route_manifest()
 }
 
 /// Explicit forward database migration entrypoint used by the gateway.
@@ -199,17 +210,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn route_manifest_matches_the_internal_route_owner() {
+    fn route_manifest_merges_app_and_internal_faces_exactly_once() {
         let manifest = route_manifest();
-        assert_eq!(manifest.routes().len(), 3);
-        assert!(manifest
+        assert_eq!(manifest.routes().len(), 18);
+        let app_routes: Vec<_> = manifest
             .routes()
+            .iter()
+            .filter(|route| route.path.starts_with("/app/v3/api/compute/"))
+            .collect();
+        let internal_routes: Vec<_> = manifest
+            .routes()
+            .iter()
+            .filter(|route| route.path.starts_with("/internal/v3/api/compute/"))
+            .collect();
+        assert_eq!(app_routes.len(), 14, "app-api face serves fourteen routes");
+        assert_eq!(internal_routes.len(), 4, "internal-api face serves four routes");
+        assert!(app_routes
+            .iter()
+            .all(|route| route.auth == sdkwork_web_core::RouteAuth::DualToken));
+        assert!(internal_routes
             .iter()
             .all(|route| route.auth.is_ingress_token_credential_mode()));
         assert!(manifest
             .routes()
             .iter()
             .any(|route| route.path.ends_with("provision")));
+        assert!(manifest.routes().iter().any(|route| {
+            route.path.ends_with("/authorize-workload")
+                && route.required_permission == Some("compute.workload.authorize")
+        }));
+    }
+
+    #[test]
+    fn composed_manifest_satisfies_surface_auth_contracts() {
+        route_manifest()
+            .validate_route_auth_for_surfaces(
+                &sdkwork_web_core::WebRequestContextProfile::default(),
+            )
+            .expect("both composed faces must satisfy their surface auth contracts");
     }
 
     #[tokio::test]

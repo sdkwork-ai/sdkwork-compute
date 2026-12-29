@@ -10,12 +10,16 @@ use std::sync::{Mutex, RwLock};
 
 use async_trait::async_trait;
 
+use crate::cloud::{
+    CatalogFilter, InstanceOperationReservation, ListInstancesFilter,
+};
 use crate::error::ComputeRepositoryError;
 use crate::lifecycle_task::{
     RuntimeOperationTask, RuntimeOperationTaskClaim, RuntimeOperationTaskState,
 };
 use crate::model::{
-    ComputeAllocation, ComputeInstance, ComputeNode, ComputeOffering, ComputeResourceQuota,
+    ComputeAllocation, ComputeImage, ComputeInstance, ComputeNode, ComputeOffering,
+    ComputeResourcePool, ComputeResourceQuota,
 };
 use crate::provisioning::{ComputeProvisionRequest, ComputeProvisionedResources};
 use crate::runtime_provider::{
@@ -92,6 +96,50 @@ pub trait ComputeRepository: Send + Sync {
         limit: usize,
     ) -> Result<Vec<ComputeAllocation>, ComputeRepositoryError>;
 
+    async fn upsert_image(&self, image: ComputeImage) -> Result<(), ComputeRepositoryError>;
+    async fn get_image(
+        &self,
+        tenant_id: &str,
+        image_id: &str,
+    ) -> Result<Option<ComputeImage>, ComputeRepositoryError>;
+    async fn list_images(
+        &self,
+        tenant_id: &str,
+        filter: &CatalogFilter,
+    ) -> Result<(Vec<ComputeImage>, i64), ComputeRepositoryError>;
+
+    async fn upsert_resource_pool(
+        &self,
+        pool: ComputeResourcePool,
+    ) -> Result<(), ComputeRepositoryError>;
+    async fn get_resource_pool(
+        &self,
+        tenant_id: &str,
+        pool_id: &str,
+    ) -> Result<Option<ComputeResourcePool>, ComputeRepositoryError>;
+    async fn list_resource_pools(
+        &self,
+        tenant_id: &str,
+        filter: &CatalogFilter,
+    ) -> Result<(Vec<ComputeResourcePool>, i64), ComputeRepositoryError>;
+
+    async fn list_offerings(
+        &self,
+        tenant_id: &str,
+        filter: &CatalogFilter,
+    ) -> Result<(Vec<ComputeOffering>, i64), ComputeRepositoryError>;
+
+    async fn list_instances(
+        &self,
+        tenant_id: &str,
+        filter: &ListInstancesFilter,
+    ) -> Result<(Vec<ComputeInstance>, i64), ComputeRepositoryError>;
+
+    async fn enqueue_instance_operation(
+        &self,
+        reservation: InstanceOperationReservation,
+    ) -> Result<(ComputeInstance, RuntimeOperationTask), ComputeRepositoryError>;
+
     async fn enqueue_runtime_operation(
         &self,
         request: RuntimeOperationRequest,
@@ -125,6 +173,8 @@ pub struct InMemoryComputeRepository {
     allocations: RwLock<HashMap<(String, String), ComputeAllocation>>,
     runtime_operations: RwLock<HashMap<(String, String), RuntimeOperationTask>>,
     resource_quotas: RwLock<HashMap<(String, Option<String>), ComputeResourceQuota>>,
+    images: RwLock<HashMap<(String, String), ComputeImage>>,
+    resource_pools: RwLock<HashMap<(String, String), ComputeResourcePool>>,
     provisioning_lock: Mutex<()>,
 }
 
@@ -137,6 +187,8 @@ impl InMemoryComputeRepository {
             allocations: RwLock::new(HashMap::new()),
             runtime_operations: RwLock::new(HashMap::new()),
             resource_quotas: RwLock::new(HashMap::new()),
+            images: RwLock::new(HashMap::new()),
+            resource_pools: RwLock::new(HashMap::new()),
             provisioning_lock: Mutex::new(()),
         }
     }
@@ -163,6 +215,8 @@ impl Default for InMemoryComputeRepository {
             allocations: RwLock::new(HashMap::new()),
             runtime_operations: RwLock::new(HashMap::new()),
             resource_quotas: RwLock::new(HashMap::new()),
+            images: RwLock::new(HashMap::new()),
+            resource_pools: RwLock::new(HashMap::new()),
             provisioning_lock: Mutex::new(()),
         }
     }
@@ -218,7 +272,7 @@ impl ComputeRepository for InMemoryComputeRepository {
         let nodes = Self::read_guard(&self.nodes);
         let instances = Self::read_guard(&self.instances);
         let quotas = Self::read_guard(&self.resource_quotas);
-        let active_states = ["requested", "provisioning", "active", "suspended"];
+        let active_states = ["pending", "running", "stopping", "stopped"];
         let exceeds_quota = |quota: &ComputeResourceQuota| {
             let in_scope = |instance: &&ComputeInstance| {
                 instance.tenant_id == request.tenant_id
@@ -233,16 +287,20 @@ impl ComputeRepository for InMemoryComputeRepository {
             let mut used_vcpu = 0_i128;
             let mut used_memory_mb = 0_i128;
             let mut used_disk_mb = 0_i128;
+            let mut used_gpu_count = 0_i128;
             for instance in instances.values().filter(in_scope) {
                 used_instances += 1;
                 used_vcpu += i128::from(instance.vcpu);
                 used_memory_mb += i128::from(instance.memory_mb);
                 used_disk_mb += i128::from(instance.disk_mb);
+                used_gpu_count += i128::from(instance.gpu_count);
             }
             used_instances + 1 > i128::from(quota.max_instances)
                 || used_vcpu + i128::from(request.vcpu) > i128::from(quota.max_vcpu)
                 || used_memory_mb + i128::from(request.memory_mb) > i128::from(quota.max_memory_mb)
                 || used_disk_mb + i128::from(request.disk_mb) > i128::from(quota.max_disk_mb)
+                || used_gpu_count + i128::from(request.gpu_count)
+                    > i128::from(quota.max_gpu_count)
         };
         let tenant_quota_exceeded = quotas
             .get(&(request.tenant_id.clone(), None))
@@ -274,6 +332,14 @@ impl ComputeRepository for InMemoryComputeRepository {
                         .region
                         .as_deref()
                         .is_none_or(|region| node.region.as_deref() == Some(region))
+                    && request
+                        .availability_zone
+                        .as_deref()
+                        .is_none_or(|zone| node.availability_zone.as_deref() == Some(zone))
+                    && node.architecture == request.architecture
+                    && node.gpu_count >= request.gpu_count
+                    && (request.gpu_count == 0
+                        || request.gpu_type.as_deref() == node.gpu_type.as_deref())
                     && (node.assurance_capabilities.is_empty()
                         || node
                             .assurance_capabilities
@@ -289,7 +355,7 @@ impl ComputeRepository for InMemoryComputeRepository {
                         && instance.tenant_id == node.tenant_id
                         && matches!(
                             instance.state.as_str(),
-                            "requested" | "provisioning" | "active" | "suspended"
+                            "pending" | "running" | "stopping" | "stopped"
                         )
                 })
                 .collect();
@@ -306,10 +372,15 @@ impl ComputeRepository for InMemoryComputeRepository {
                 .iter()
                 .map(|instance| instance.disk_mb)
                 .sum::<i64>();
+            let used_gpu = occupied
+                .iter()
+                .map(|instance| i64::from(instance.gpu_count))
+                .sum::<i64>();
             used_units < node.max_units
                 && used_vcpu + i64::from(request.vcpu) <= i64::from(node.capacity_vcpu)
                 && used_memory + request.memory_mb <= node.capacity_memory_mb
                 && used_disk + request.disk_mb <= node.capacity_disk_mb
+                && used_gpu + i64::from(request.gpu_count) <= i64::from(node.gpu_count)
         });
         let selected = selected.ok_or(ComputeRepositoryError::NoCapacity)?;
         let runtime_request = request
@@ -330,16 +401,32 @@ impl ComputeRepository for InMemoryComputeRepository {
             instance_id: request.instance_id.clone(),
             owned_by: request.subject_id.clone(),
             purpose: request.purpose.clone(),
-            offering_id: None,
+            offering_id: request.offering_id.clone(),
             node_id: Some(selected.node_id.clone()),
             project_id: request.project_id.clone(),
+            availability_zone: request
+                .availability_zone
+                .clone()
+                .or_else(|| selected.availability_zone.clone()),
+            architecture: request.architecture.clone(),
+            image_id: request.image_id.clone(),
+            provider_instance_id: None,
+            provider_type: request.provider_type.clone(),
             vcpu: request.vcpu,
             memory_mb: request.memory_mb,
             disk_mb: request.disk_mb,
+            gpu_count: request.gpu_count,
+            gpu_type: request.gpu_type.clone(),
             assurance_level: request.assurance_level.clone(),
-            state: "provisioning".to_owned(),
+            state: "pending".to_owned(),
+            state_reason: Some("launch_requested".to_owned()),
+            termination_protection: false,
+            tags: request.tags.clone(),
             expires_at: None,
             renewed_until: None,
+            launched_at: None,
+            stopped_at: None,
+            terminated_at: None,
             endpoints: Vec::new(),
             metrics: serde_json::Value::Object(serde_json::Map::new()),
             workspace_ref: None,
@@ -561,6 +648,264 @@ impl ComputeRepository for InMemoryComputeRepository {
         Ok(rows)
     }
 
+    async fn upsert_image(&self, image: ComputeImage) -> Result<(), ComputeRepositoryError> {
+        if image.image_reference.is_empty() || !image.metadata.is_object() {
+            return Err(ComputeRepositoryError::InvalidImage);
+        }
+        Self::write_guard(&self.images).insert(
+            (image.tenant_id.clone(), image.image_id.clone()),
+            image,
+        );
+        Ok(())
+    }
+
+    async fn get_image(
+        &self,
+        tenant_id: &str,
+        image_id: &str,
+    ) -> Result<Option<ComputeImage>, ComputeRepositoryError> {
+        Ok(Self::read_guard(&self.images)
+            .get(&(tenant_id.to_owned(), image_id.to_owned()))
+            .filter(|image| image.deleted_at.is_none())
+            .cloned())
+    }
+
+    async fn list_images(
+        &self,
+        tenant_id: &str,
+        filter: &CatalogFilter,
+    ) -> Result<(Vec<ComputeImage>, i64), ComputeRepositoryError> {
+        let images = Self::read_guard(&self.images);
+        let mut rows: Vec<ComputeImage> = images
+            .iter()
+            .filter(|((tenant, _), image)| {
+                tenant == tenant_id
+                    && image.deleted_at.is_none()
+                    && filter
+                        .status
+                        .as_deref()
+                        .is_none_or(|status| image.status == status)
+                    && filter
+                        .provider_type
+                        .as_deref()
+                        .is_none_or(|provider| image.provider_type == provider)
+                    && filter
+                        .architecture
+                        .as_deref()
+                        .is_none_or(|architecture| image.architecture == architecture)
+            })
+            .map(|(_, image)| image.clone())
+            .collect();
+        rows.sort_by(|a, b| a.image_id.cmp(&b.image_id));
+        let total = i64::try_from(rows.len()).unwrap_or(i64::MAX);
+        let offset = usize::try_from(filter.offset).unwrap_or(usize::MAX);
+        let limit = usize::try_from(filter.limit).unwrap_or(0);
+        Ok((rows.into_iter().skip(offset).take(limit).collect(), total))
+    }
+
+    async fn upsert_resource_pool(
+        &self,
+        pool: ComputeResourcePool,
+    ) -> Result<(), ComputeRepositoryError> {
+        if pool.pool_id.trim().is_empty()
+            || pool.region.trim().is_empty()
+            || !pool.metadata.is_object()
+        {
+            return Err(ComputeRepositoryError::InvalidResourcePool);
+        }
+        Self::write_guard(&self.resource_pools).insert(
+            (pool.tenant_id.clone(), pool.pool_id.clone()),
+            pool,
+        );
+        Ok(())
+    }
+
+    async fn get_resource_pool(
+        &self,
+        tenant_id: &str,
+        pool_id: &str,
+    ) -> Result<Option<ComputeResourcePool>, ComputeRepositoryError> {
+        Ok(Self::read_guard(&self.resource_pools)
+            .get(&(tenant_id.to_owned(), pool_id.to_owned()))
+            .filter(|pool| pool.deleted_at.is_none())
+            .cloned())
+    }
+
+    async fn list_resource_pools(
+        &self,
+        tenant_id: &str,
+        filter: &CatalogFilter,
+    ) -> Result<(Vec<ComputeResourcePool>, i64), ComputeRepositoryError> {
+        let pools = Self::read_guard(&self.resource_pools);
+        let mut rows: Vec<ComputeResourcePool> = pools
+            .iter()
+            .filter(|((tenant, _), pool)| {
+                tenant == tenant_id
+                    && pool.deleted_at.is_none()
+                    && filter
+                        .status
+                        .as_deref()
+                        .is_none_or(|status| pool.status == status)
+                    && filter
+                        .provider_type
+                        .as_deref()
+                        .is_none_or(|provider| pool.provider_type == provider)
+            })
+            .map(|(_, pool)| pool.clone())
+            .collect();
+        rows.sort_by(|a, b| a.pool_id.cmp(&b.pool_id));
+        let total = i64::try_from(rows.len()).unwrap_or(i64::MAX);
+        let offset = usize::try_from(filter.offset).unwrap_or(usize::MAX);
+        let limit = usize::try_from(filter.limit).unwrap_or(0);
+        Ok((rows.into_iter().skip(offset).take(limit).collect(), total))
+    }
+
+    async fn list_offerings(
+        &self,
+        tenant_id: &str,
+        filter: &CatalogFilter,
+    ) -> Result<(Vec<ComputeOffering>, i64), ComputeRepositoryError> {
+        let offerings = Self::read_guard(&self.offerings);
+        let mut rows: Vec<ComputeOffering> = offerings
+            .iter()
+            .filter(|((tenant, _), offering)| {
+                tenant == tenant_id
+                    && offering.deleted_at.is_none()
+                    && filter
+                        .status
+                        .as_deref()
+                        .is_none_or(|status| offering.status == status)
+                    && filter
+                        .provider_type
+                        .as_deref()
+                        .is_none_or(|provider| offering.provider_type == provider)
+                    && filter
+                        .architecture
+                        .as_deref()
+                        .is_none_or(|architecture| offering.architecture == architecture)
+                    && filter
+                        .virtualization_type
+                        .as_deref()
+                        .is_none_or(|kind| offering.virtualization_type == kind)
+            })
+            .map(|(_, offering)| offering.clone())
+            .collect();
+        rows.sort_by(|a, b| a.offering_id.cmp(&b.offering_id));
+        let total = i64::try_from(rows.len()).unwrap_or(i64::MAX);
+        let offset = usize::try_from(filter.offset).unwrap_or(usize::MAX);
+        let limit = usize::try_from(filter.limit).unwrap_or(0);
+        Ok((rows.into_iter().skip(offset).take(limit).collect(), total))
+    }
+
+    async fn list_instances(
+        &self,
+        tenant_id: &str,
+        filter: &ListInstancesFilter,
+    ) -> Result<(Vec<ComputeInstance>, i64), ComputeRepositoryError> {
+        let instances = Self::read_guard(&self.instances);
+        let mut rows: Vec<ComputeInstance> = instances
+            .iter()
+            .filter(|((tenant, _), instance)| {
+                tenant == tenant_id
+                    && instance.deleted_at.is_none()
+                    && filter
+                        .owner
+                        .as_deref()
+                        .is_none_or(|owner| instance.owned_by == owner)
+                    && filter
+                        .state
+                        .as_deref()
+                        .is_none_or(|state| instance.state == state)
+                    && filter
+                        .availability_zone
+                        .as_deref()
+                        .is_none_or(|zone| instance.availability_zone.as_deref() == Some(zone))
+                    && filter.instance_type_id.as_deref().is_none_or(|offering| {
+                        instance.offering_id.as_deref() == Some(offering)
+                    })
+            })
+            .map(|(_, instance)| instance.clone())
+            .collect();
+        rows.sort_by(|a, b| {
+            b.created_at
+                .cmp(&a.created_at)
+                .then_with(|| a.instance_id.cmp(&b.instance_id))
+        });
+        let total = i64::try_from(rows.len()).unwrap_or(i64::MAX);
+        let offset = usize::try_from(filter.offset).unwrap_or(usize::MAX);
+        let limit = usize::try_from(filter.limit).unwrap_or(0);
+        Ok((rows.into_iter().skip(offset).take(limit).collect(), total))
+    }
+
+    async fn enqueue_instance_operation(
+        &self,
+        reservation: InstanceOperationReservation,
+    ) -> Result<(ComputeInstance, RuntimeOperationTask), ComputeRepositoryError> {
+        let _provisioning_guard = self
+            .provisioning_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let request = reservation.request.clone();
+        let key = (
+            request.context.tenant_id.clone(),
+            request.context.operation_id.clone(),
+        );
+        {
+            let operations = Self::read_guard(&self.runtime_operations);
+            if let Some(existing) = operations.get(&key) {
+                if existing.request != request {
+                    return Err(ComputeRepositoryError::IdempotencyConflict);
+                }
+                let instance = Self::read_guard(&self.instances)
+                    .get(&(reservation.tenant_id.clone(), reservation.instance_id.clone()))
+                    .cloned()
+                    .ok_or(ComputeRepositoryError::NotFound)?;
+                return Ok((instance, existing.clone()));
+            }
+            if operations.values().any(|existing| {
+                existing.tenant_id == request.context.tenant_id
+                    && existing.request.context.idempotency_key
+                        == request.context.idempotency_key
+                    && existing.operation_id != request.context.operation_id
+            }) {
+                return Err(ComputeRepositoryError::IdempotencyConflict);
+            }
+        }
+        let updated_instance = {
+            let mut instances = Self::write_guard(&self.instances);
+            let instance = instances
+                .get_mut(&(reservation.tenant_id.clone(), reservation.instance_id.clone()))
+                .ok_or(ComputeRepositoryError::NotFound)?;
+            if instance.deleted_at.is_some()
+                || instance.version != reservation.expected_version
+                || instance.state != reservation.expected_state
+            {
+                return Err(ComputeRepositoryError::InvalidInstanceState);
+            }
+            let now = now_rfc3339()?;
+            instance.state = reservation.next_state;
+            instance.state_reason = Some(reservation.state_reason);
+            instance.version += 1;
+            instance.updated_at = now;
+            instance.clone()
+        };
+        let task = RuntimeOperationTask {
+            tenant_id: request.context.tenant_id.clone(),
+            task_id: request.context.task_id.clone(),
+            operation_id: request.context.operation_id.clone(),
+            request,
+            state: RuntimeOperationTaskState::Queued,
+            observation: None,
+            failure: None,
+            lease_generation: 0,
+            attempts: 0,
+            worker_id: None,
+            lease_expires_at_unix_ms: None,
+        };
+        Self::write_guard(&self.runtime_operations).insert(key, task.clone());
+        Ok((updated_instance, task))
+    }
+
     async fn enqueue_runtime_operation(
         &self,
         request: RuntimeOperationRequest,
@@ -686,16 +1031,32 @@ impl ComputeRepository for InMemoryComputeRepository {
         }
         let lifecycle = successful_lifecycle_state(&claim.request, &observation);
         task.state = RuntimeOperationTaskState::Succeeded;
-        task.observation = Some(observation);
+        task.observation = Some(observation.clone());
         task.failure = None;
         task.worker_id = None;
         task.lease_expires_at_unix_ms = None;
-        if let Some((instance_state, allocation_state)) = lifecycle {
+        if let Some((instance_state, allocation_state, state_reason)) = lifecycle {
+            let now = now_rfc3339()?;
             if let Some(instance) = Self::write_guard(&self.instances)
                 .get_mut(&(claim.tenant_id.clone(), claim.request.instance_id.clone()))
             {
                 instance.state = instance_state.to_owned();
+                instance.state_reason = Some(state_reason.to_owned());
+                if observation.provider_instance_id.is_some() {
+                    instance.provider_instance_id = observation.provider_instance_id.clone();
+                }
+                match instance_state {
+                    "running" => {
+                        instance.launched_at.get_or_insert_with(|| now.clone());
+                        instance.stopped_at = None;
+                    }
+                    "stopped" => instance.stopped_at = Some(now.clone()),
+                    "terminated" => instance.terminated_at = Some(now.clone()),
+                    _ => {}
+                }
+                instance.last_failure = None;
                 instance.version += 1;
+                instance.updated_at = now;
             }
             if let Some(allocation) =
                 Self::write_guard(&self.allocations)
@@ -743,11 +1104,15 @@ impl ComputeRepository for InMemoryComputeRepository {
         task.worker_id = None;
         task.lease_expires_at_unix_ms = None;
         if failure != RuntimeProviderError::OutcomeUnknown {
+            let now = now_rfc3339()?;
             if let Some(instance) = Self::write_guard(&self.instances)
                 .get_mut(&(claim.tenant_id.clone(), claim.request.instance_id.clone()))
             {
                 instance.state = "failed".to_owned();
+                instance.state_reason = Some("provider_failure".to_owned());
+                instance.last_failure = Some(failure_code_label(failure).to_owned());
                 instance.version += 1;
+                instance.updated_at = now;
             }
             if let Some(allocation) =
                 Self::write_guard(&self.allocations)
@@ -773,34 +1138,71 @@ impl ComputeRepository for InMemoryComputeRepository {
 fn successful_lifecycle_state(
     request: &RuntimeOperationRequest,
     observation: &RuntimeOperationObservation,
-) -> Option<(&'static str, &'static str)> {
+) -> Option<(&'static str, &'static str, &'static str)> {
     let applied = matches!(
         observation.outcome,
         RuntimeOperationOutcome::Applied | RuntimeOperationOutcome::AlreadyApplied
     );
-    if !applied {
+    if !applied && !matches!(request.operation, RuntimeOperation::Inspect) {
         return None;
     }
     match (&request.operation, observation.state) {
         (
             RuntimeOperation::Create(_),
             RuntimeObservedState::Created | RuntimeObservedState::Running,
-        )
-        | (RuntimeOperation::Start, RuntimeObservedState::Running)
-        | (RuntimeOperation::Restart, RuntimeObservedState::Running) => Some(("active", "active")),
-        (RuntimeOperation::Stop, RuntimeObservedState::Paused | RuntimeObservedState::Exited)
-        | (
-            RuntimeOperation::Inspect,
+        ) => Some(("running", "active", "launch_completed")),
+        (RuntimeOperation::Start, RuntimeObservedState::Running) => {
+            Some(("running", "active", "started"))
+        }
+        (RuntimeOperation::Restart, RuntimeObservedState::Running) => {
+            Some(("running", "active", "rebooted"))
+        }
+        (
+            RuntimeOperation::Stop | RuntimeOperation::Inspect,
             RuntimeObservedState::Paused | RuntimeObservedState::Exited,
-        ) => Some(("suspended", "active")),
+        ) => Some(("stopped", "active", "stopped")),
+        (
+            RuntimeOperation::Inspect,
+            RuntimeObservedState::Created | RuntimeObservedState::Running,
+        ) => Some(("running", "active", "observed_running")),
+        (RuntimeOperation::Inspect, RuntimeObservedState::Restarting) => {
+            Some(("running", "active", "observed_restarting"))
+        }
+        (RuntimeOperation::Inspect, RuntimeObservedState::Removing) => {
+            Some(("shutting_down", "releasing", "observed_removing"))
+        }
+        (RuntimeOperation::Inspect, RuntimeObservedState::Dead) => {
+            Some(("failed", "failed", "observed_dead"))
+        }
         (
             RuntimeOperation::Delete,
             RuntimeObservedState::Removing
             | RuntimeObservedState::Exited
             | RuntimeObservedState::Dead,
-        ) => Some(("terminated", "released")),
+        ) => Some(("terminated", "released", "terminated")),
         _ => None,
     }
+}
+
+fn failure_code_label(failure: RuntimeProviderError) -> &'static str {
+    match failure {
+        RuntimeProviderError::Unsupported { .. } => "unsupported",
+        RuntimeProviderError::DeadlineExceededBeforeExecution => {
+            "deadline_exceeded_before_execution"
+        }
+        RuntimeProviderError::Conflict => "conflict",
+        RuntimeProviderError::NotFound => "not_found",
+        RuntimeProviderError::Rejected => "rejected",
+        RuntimeProviderError::Unavailable => "unavailable",
+        RuntimeProviderError::OutcomeUnknown => "outcome_unknown",
+        RuntimeProviderError::InvalidResponse => "invalid_response",
+    }
+}
+
+fn now_rfc3339() -> Result<String, ComputeRepositoryError> {
+    time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .map_err(|error| ComputeRepositoryError::operation_failed("compute_clock", error))
 }
 
 fn task_lease_matches(

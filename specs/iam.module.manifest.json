@@ -47,6 +47,76 @@
         "since": "1.0.0",
         "replacementCode": null,
         "group": "compute.compute_workload"
+      },
+      {
+        "code": "compute.instances.read",
+        "name": "Read compute instances owned by the authenticated user",
+        "resource": "instances",
+        "action": "read",
+        "status": "active",
+        "since": "1.0.0",
+        "replacementCode": null,
+        "group": "compute.compute_instances"
+      },
+      {
+        "code": "compute.instances.create",
+        "name": "Launch compute instances owned by the authenticated user",
+        "resource": "instances",
+        "action": "create",
+        "status": "active",
+        "since": "1.0.0",
+        "replacementCode": null,
+        "group": "compute.compute_instances"
+      },
+      {
+        "code": "compute.instances.start",
+        "name": "Start compute instances owned by the authenticated user",
+        "resource": "instances",
+        "action": "start",
+        "status": "active",
+        "since": "1.0.0",
+        "replacementCode": null,
+        "group": "compute.compute_instances"
+      },
+      {
+        "code": "compute.instances.stop",
+        "name": "Stop compute instances owned by the authenticated user",
+        "resource": "instances",
+        "action": "stop",
+        "status": "active",
+        "since": "1.0.0",
+        "replacementCode": null,
+        "group": "compute.compute_instances"
+      },
+      {
+        "code": "compute.instances.reboot",
+        "name": "Reboot compute instances owned by the authenticated user",
+        "resource": "instances",
+        "action": "reboot",
+        "status": "active",
+        "since": "1.0.0",
+        "replacementCode": null,
+        "group": "compute.compute_instances"
+      },
+      {
+        "code": "compute.instances.terminate",
+        "name": "Terminate compute instances owned by the authenticated user",
+        "resource": "instances",
+        "action": "terminate",
+        "status": "active",
+        "since": "1.0.0",
+        "replacementCode": null,
+        "group": "compute.compute_instances"
+      },
+      {
+        "code": "compute.catalog.read",
+        "name": "Read the tenant compute instance type, image, and resource pool catalog",
+        "resource": "catalog",
+        "action": "read",
+        "status": "active",
+        "since": "1.0.0",
+        "replacementCode": null,
+        "group": "compute.compute_catalog"
       }
     ],
     "openapiAuthorities": [],
@@ -77,12 +147,78 @@
         "status": "active",
         "since": "1.0.0",
         "replacementGroup": null
+      },
+      {
+        "code": "compute.compute_instances",
+        "name": "Instances",
+        "description": "Permission bundle owned by compute for caller-scoped instances",
+        "kind": "feature",
+        "status": "active",
+        "since": "1.0.0",
+        "replacementGroup": null
+      },
+      {
+        "code": "compute.compute_catalog",
+        "name": "Catalog",
+        "description": "Permission bundle owned by compute for the tenant compute catalog",
+        "kind": "feature",
+        "status": "active",
+        "since": "1.0.0",
+        "replacementGroup": null
       }
     ]
   },
   "roles": {
-    "domainStandardRoles": [],
-    "roleGrantExtensions": [],
+    "domainStandardRoles": [
+      {
+        "code": "compute_instances_user",
+        "name": "Compute Instances User",
+        "surface": "application",
+        "scope": "tenant",
+        "standard": true,
+        "assignable": true,
+        "bindingPrincipalKind": "user",
+        "permissionPatterns": [
+          "compute.instances.read",
+          "compute.instances.create",
+          "compute.instances.start",
+          "compute.instances.stop",
+          "compute.instances.reboot",
+          "compute.instances.terminate",
+          "compute.catalog.read",
+          "compute.runtime.read"
+        ]
+      }
+    ],
+    "roleGrantExtensions": [
+      {
+        "roleCode": "app_user",
+        "patterns": [
+          "compute.instances.read",
+          "compute.instances.create",
+          "compute.instances.start",
+          "compute.instances.stop",
+          "compute.instances.reboot",
+          "compute.instances.terminate",
+          "compute.catalog.read",
+          "compute.runtime.read"
+        ]
+      },
+      {
+        "roleCode": "org_admin",
+        "patterns": [
+          "compute.*"
+        ]
+      },
+      {
+        "roleCode": "org_operations",
+        "patterns": [
+          "compute.instances.read",
+          "compute.catalog.read",
+          "compute.runtime.read"
+        ]
+      }
+    ],
     "roleExclusions": []
   },
   "directory": {

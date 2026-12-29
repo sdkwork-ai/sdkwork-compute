@@ -22,4 +22,5 @@ sdkwork-compute-service = { workspace = true }
 sdkwork-compute-service-host = { workspace = true }
 sqlx = { workspace = true }
 sdkwork-iam-web-adapter = { workspace = true }
+sdkwork-routes-compute-app-api.workspace = true
 sdkwork-routes-compute-internal-api.workspace = true

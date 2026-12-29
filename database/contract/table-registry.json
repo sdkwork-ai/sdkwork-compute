@@ -36,6 +36,24 @@
       "write_owner": "sdkwork-compute-repository-sqlx",
       "compliance_level": "L2",
       "lifecycle_status": "active"
+    },
+    {
+      "table_name": "compute_resource_quota",
+      "owner": "sdkwork-runtime-platform",
+      "compliance_level": "L2",
+      "lifecycle_status": "active"
+    },
+    {
+      "table_name": "compute_resource_pool",
+      "owner": "sdkwork-runtime-platform",
+      "compliance_level": "L2",
+      "lifecycle_status": "active"
+    },
+    {
+      "table_name": "compute_image",
+      "owner": "sdkwork-runtime-platform",
+      "compliance_level": "L2",
+      "lifecycle_status": "active"
     }
   ]
 }

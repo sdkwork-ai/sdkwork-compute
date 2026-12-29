@@ -2,7 +2,7 @@
 
 Owner: `sdkwork-runtime-platform`
 
-Canonical contract: `database/contract/schema.yaml` (`0.2.0`)
+Canonical contract: `database/contract/schema.yaml` (`0.3.0`)
 
 Physical authority: `database/ddl/baseline/postgres/0001_compute_baseline.sql`
 
@@ -17,6 +17,8 @@ compute_offering (SKU)        |
 compute_allocation (consumer binding: agents / sandbox / webserver)
 compute_resource_quota (tenant-wide and project-scoped resource limits)
 compute_runtime_operation_task (Compute-owned provider command, lease, and observation)
+compute_resource_pool (logical capacity boundary per provider/region/zone)
+compute_image (digest-pinned provider image catalog)
 ```
 
 Consumers (agents, sandbox, webserver) persist only allocation/instance
@@ -33,9 +35,12 @@ This module is in **initialization state** for greenfield deployments:
 
 ## Engine And Lifecycle
 
-PostgreSQL only. `baseline-plus-migrations`: the immutable `0.1.0` baseline
-holds the original 5-table schema, and the ordered migration set produces the
-current 6-table `0.2.0` contract.
+PostgreSQL only. `baseline-plus-migrations`: the consolidated baseline holds
+the current end state, and the ordered migration set (`20261129` quotas,
+`20261130` reference indexes, `20261229` cloud resource model) is the upgrade
+path for databases provisioned earlier. The current contract is the 8-table
+`0.3.0` schema (adding `compute_resource_pool` and `compute_image`, expanded
+catalog/lifecycle columns, and `max_gpu_count`).
 `autoMigrate` is disabled; release workflows run `db:migrate` explicitly.
 
 ## Verification

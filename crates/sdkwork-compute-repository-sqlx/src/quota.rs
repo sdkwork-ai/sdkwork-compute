@@ -65,7 +65,7 @@ pub async fn upsert(
         ),
     };
     lock_scope(&mut transaction, lock_key).await?;
-    sqlx::query("INSERT INTO compute_resource_quota (tenant_id, scope_type, scope_id, max_instances, max_vcpu, max_memory_mb, max_disk_mb, version, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, 0, clock_timestamp(), clock_timestamp()) ON CONFLICT (tenant_id, scope_type, scope_id) DO UPDATE SET max_instances = EXCLUDED.max_instances, max_vcpu = EXCLUDED.max_vcpu, max_memory_mb = EXCLUDED.max_memory_mb, max_disk_mb = EXCLUDED.max_disk_mb, version = compute_resource_quota.version + 1, updated_at = clock_timestamp()")
+    sqlx::query("INSERT INTO compute_resource_quota (tenant_id, scope_type, scope_id, max_instances, max_vcpu, max_memory_mb, max_disk_mb, max_gpu_count, version, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, clock_timestamp(), clock_timestamp()) ON CONFLICT (tenant_id, scope_type, scope_id) DO UPDATE SET max_instances = EXCLUDED.max_instances, max_vcpu = EXCLUDED.max_vcpu, max_memory_mb = EXCLUDED.max_memory_mb, max_disk_mb = EXCLUDED.max_disk_mb, max_gpu_count = EXCLUDED.max_gpu_count, version = compute_resource_quota.version + 1, updated_at = clock_timestamp()")
         .bind(&quota.tenant_id)
         .bind(scope_type)
         .bind(scope_id)
@@ -73,6 +73,7 @@ pub async fn upsert(
         .bind(quota.max_vcpu)
         .bind(quota.max_memory_mb)
         .bind(quota.max_disk_mb)
+        .bind(quota.max_gpu_count)
         .execute(&mut *transaction)
         .await
         .map_err(|error| ComputeRepositoryError::operation_failed("upsert_resource_quota", error))?;
@@ -93,7 +94,7 @@ pub(crate) async fn enforce_provision(
     )
     .await?;
 
-    let rows = sqlx::query("SELECT scope_type, max_instances, max_vcpu, max_memory_mb, max_disk_mb FROM compute_resource_quota WHERE tenant_id = $1 AND ((scope_type = 'tenant' AND scope_id = $1) OR ($2::text IS NOT NULL AND scope_type = 'project' AND scope_id = $2)) ORDER BY scope_type FOR UPDATE")
+    let rows = sqlx::query("SELECT scope_type, max_instances, max_vcpu, max_memory_mb, max_disk_mb, max_gpu_count FROM compute_resource_quota WHERE tenant_id = $1 AND ((scope_type = 'tenant' AND scope_id = $1) OR ($2::text IS NOT NULL AND scope_type = 'project' AND scope_id = $2)) ORDER BY scope_type FOR UPDATE")
         .bind(&request.tenant_id)
         .bind(request.project_id.as_deref())
         .fetch_all(&mut **transaction)
@@ -104,7 +105,7 @@ pub(crate) async fn enforce_provision(
         return Ok(());
     }
 
-    let usage = sqlx::query("SELECT COUNT(*)::BIGINT AS tenant_instances, COALESCE(SUM(vcpu), 0)::BIGINT AS tenant_vcpu, COALESCE(SUM(memory_mb), 0)::BIGINT AS tenant_memory_mb, COALESCE(SUM(disk_mb), 0)::BIGINT AS tenant_disk_mb, COUNT(*) FILTER (WHERE project_id = $2::text)::BIGINT AS project_instances, COALESCE(SUM(vcpu) FILTER (WHERE project_id = $2::text), 0)::BIGINT AS project_vcpu, COALESCE(SUM(memory_mb) FILTER (WHERE project_id = $2::text), 0)::BIGINT AS project_memory_mb, COALESCE(SUM(disk_mb) FILTER (WHERE project_id = $2::text), 0)::BIGINT AS project_disk_mb FROM compute_instance WHERE tenant_id = $1 AND deleted_at IS NULL AND state IN ('requested', 'provisioning', 'active', 'suspended')")
+    let usage = sqlx::query("SELECT COUNT(*)::BIGINT AS tenant_instances, COALESCE(SUM(vcpu), 0)::BIGINT AS tenant_vcpu, COALESCE(SUM(memory_mb), 0)::BIGINT AS tenant_memory_mb, COALESCE(SUM(disk_mb), 0)::BIGINT AS tenant_disk_mb, COALESCE(SUM(gpu_count), 0)::BIGINT AS tenant_gpu_count, COUNT(*) FILTER (WHERE project_id = $2::text)::BIGINT AS project_instances, COALESCE(SUM(vcpu) FILTER (WHERE project_id = $2::text), 0)::BIGINT AS project_vcpu, COALESCE(SUM(memory_mb) FILTER (WHERE project_id = $2::text), 0)::BIGINT AS project_memory_mb, COALESCE(SUM(disk_mb) FILTER (WHERE project_id = $2::text), 0)::BIGINT AS project_disk_mb, COALESCE(SUM(gpu_count) FILTER (WHERE project_id = $2::text), 0)::BIGINT AS project_gpu_count FROM compute_instance WHERE tenant_id = $1 AND deleted_at IS NULL AND state IN ('pending', 'running', 'stopping', 'stopped')")
         .bind(&request.tenant_id)
         .bind(request.project_id.as_deref())
         .fetch_one(&mut **transaction)
@@ -140,6 +141,11 @@ pub(crate) async fn enforce_provision(
             .map_err(|error| {
                 ComputeRepositoryError::operation_failed("decode_resource_quota_usage", error)
             })?;
+        let used_gpu_count: i64 = usage
+            .try_get(format!("{prefix}_gpu_count").as_str())
+            .map_err(|error| {
+                ComputeRepositoryError::operation_failed("decode_resource_quota_usage", error)
+            })?;
         let max_instances: i64 = row.try_get("max_instances").map_err(|error| {
             ComputeRepositoryError::operation_failed("decode_resource_quota", error)
         })?;
@@ -152,12 +158,17 @@ pub(crate) async fn enforce_provision(
         let max_disk_mb: i64 = row.try_get("max_disk_mb").map_err(|error| {
             ComputeRepositoryError::operation_failed("decode_resource_quota", error)
         })?;
+        let max_gpu_count: i64 = row.try_get("max_gpu_count").map_err(|error| {
+            ComputeRepositoryError::operation_failed("decode_resource_quota", error)
+        })?;
 
         if i128::from(used_instances) + 1 > i128::from(max_instances)
             || i128::from(used_vcpu) + i128::from(request.vcpu) > i128::from(max_vcpu)
             || i128::from(used_memory_mb) + i128::from(request.memory_mb)
                 > i128::from(max_memory_mb)
             || i128::from(used_disk_mb) + i128::from(request.disk_mb) > i128::from(max_disk_mb)
+            || i128::from(used_gpu_count) + i128::from(request.gpu_count)
+                > i128::from(max_gpu_count)
         {
             return Err(ComputeRepositoryError::QuotaExceeded);
         }

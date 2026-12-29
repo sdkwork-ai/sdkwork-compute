@@ -34,6 +34,37 @@ route permissions. An IAM `Access-Token` independently resolves the caller
 tenant and subject. The tenant identities must match. `X-Tenant-Id` is not an
 identity source.
 
+The app-api surface (`/app/v3/api/compute/*`, `sdkwork-routes-compute-app-api`)
+is the dual-token cloud resource API for signed-in principals. It follows the
+AWS-style resource model while keeping Compute's durable task boundary:
+
+- `GET`/`POST /instances` and `GET /instances/{instanceId}` — describe and
+  launch (RunInstances) caller-owned instances. Tenant, caller, and any
+  resolved project scope come from the verified principal; the request body
+  never carries identity fields. `POST` requires an `Idempotency-Key` header
+  and returns the launched instance, allocation reservation, and durable
+  Create task.
+- `POST /instances/{instanceId}/start|stop|reboot|terminate` — idempotent
+  lifecycle commands. The service validates the lifecycle state machine and
+  optimistic version, persists a provider operation task, and moves the
+  instance into its transitional state atomically. Termination honors
+  `termination_protection`.
+- `GET /instance_types`, `GET /instance_types/{instanceTypeId}` — the tenant
+  instance type catalog (offering family, architecture, virtualization type,
+  provider type, vCPU/memory/disk, GPU, network performance, scaling flags).
+- `GET /images`, `GET /images/{imageId}` — digest-pinned provider images
+  compatible with the selected instance type.
+- `GET /resource_pools`, `GET /resource_pools/{resourcePoolId}` — logical
+  capacity boundaries per provider family, region, and availability zone.
+- `GET /runtime_operations/{operationId}` — caller-scoped durable operation
+  status for polling a launch or lifecycle command.
+
+The tenant catalog is read-only on the app-api surface; catalog writes
+(instance types, images, resource pools, quota policies) are operator actions
+performed through the service layer or internal automation. Every app-api
+collection uses standard offset pagination (`page`, `page_size`; default 20,
+max 200) with exact `totalItems`. All 64-bit wire fields are decimal strings.
+
 The task authorization query is narrower than the end-user routes. It requires
 an IAM ingress API key plus an IAM `Access-Token` whose resolved subject type is
 `Service`, and both credentials must resolve to the same tenant. End-user
@@ -68,10 +99,66 @@ authorization through the delegated artifact contract.
 
 The current IAM request context does not resolve Compute project membership.
 The HTTP authenticator therefore supplies no project scope, and the user-scoped
-handler rejects a project-scoped request. A project-authority adapter must be
-added before project-scoped API provisioning is enabled. The VM service host's
+handler rejects a project-scoped request. The app-api context injector likewise
+projects only verified tenant and caller identity; it never derives project
+scope from a client header or body. A project-authority adapter must be added
+before project-scoped API provisioning is enabled. The VM service host's
 `ComputeOperationAuthorizer` uses the service task lookup to resolve the
 authoritative operation before runtime mutation.
+
+## Cloud Resource Model (contract 0.3.0)
+
+Compute owns the cloud resource catalog and lifecycle vocabulary in the
+`compute_*` schema:
+
+- `compute_resource_pool` — tenant-scoped logical capacity boundary keyed by
+  provider type, region, optional availability zone, and pool kind.
+- `compute_image` — immutable image catalog entry with a digest-pinned
+  `image_reference`, provider type, architecture, and OS type.
+- `compute_offering` — instance type / SKU with family, architecture,
+  virtualization type, provider type, node kind, GPU count/type, network
+  performance, scaling flags, and `unit_basis`.
+- `compute_node` — capacity node bound to an optional pool, region, availability
+  zone, architecture, and GPU capacity.
+- `compute_instance` — cloud lifecycle states
+  `pending | running | stopping | stopped | shutting_down | terminated | failed`
+  with `state_reason`, `termination_protection`, tags, image/offering/provider
+  references, availability zone, architecture, and launch/stop/termination
+  timestamps.
+- `compute_resource_quota` — tenant-wide or project-scoped aggregate limits
+  including `max_gpu_count`. Quota and capacity checks are enforced atomically
+  in the same provisioning transaction that reserves the instance/allocation.
+
+Launching (`POST /app/v3/api/compute/instances`) resolves the active offering
+and image, derives deterministic resource IDs from `(tenant_id, idempotency_key)`
+so retries replay the same instance/allocation/task, and enqueues the durable
+Create operation executed by the VM-backed runtime worker. Start/Stop/Reboot/
+Terminate commands follow the same persistent task and lease/fencing contract;
+the provider observation committed by the worker is what moves the instance to
+its final state (`running`, `stopped`, `terminated`, or `failed`).
+
+Commerce integration remains on the order/payment side: offering
+`unit_basis` and metering-ready instance timestamps are the Compute-owned
+inputs. Compute does not persist orders, payments, or invoices; the order
+module owns purchase flows and may reference Compute offering/instance
+identifiers through its own contract.
+
+## Consumer Binding
+
+Consumers persist references to Compute records and never duplicate Compute
+instance state:
+
+- `sdkwork-sandbox` `sandbox_instance` carries an optional
+  `compute_instance_id` (nullable, bounded reference) exposed through the
+  sandbox app-api/internal-api request and view as `computeInstanceId`. The
+  migration `0004_sandbox_instance_compute_binding` is additive and leaves
+  pre-existing rows unbound.
+- Consumers launch instances through the Compute app-api (`RunInstances`,
+  lifecycle commands) or the internal provisioning route and keep only the
+  returned `instanceId` / `allocationId` reference.
+- VM executes the persisted `RuntimeOperationRequest` through its provider
+  port after re-checking the Compute task lookup and workload authorization;
+  it never reads or writes Compute PostgreSQL tables.
 
 ## Database Lifecycle
 

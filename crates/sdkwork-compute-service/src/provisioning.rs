@@ -12,6 +12,14 @@ use crate::{
     },
 };
 
+fn default_architecture() -> String {
+    "x86_64".to_owned()
+}
+
+fn default_empty_object() -> serde_json::Value {
+    serde_json::Value::Object(serde_json::Map::new())
+}
+
 /// One authorized request to reserve Compute capacity and enqueue a provider create operation.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -43,6 +51,20 @@ pub struct ComputeProvisionRequest {
     pub memory_mb: i64,
     pub disk_mb: i64,
     pub image: String,
+    #[serde(default)]
+    pub offering_id: Option<String>,
+    #[serde(default)]
+    pub image_id: Option<String>,
+    #[serde(default)]
+    pub availability_zone: Option<String>,
+    #[serde(default = "default_architecture")]
+    pub architecture: String,
+    #[serde(default)]
+    pub gpu_count: i32,
+    #[serde(default)]
+    pub gpu_type: Option<String>,
+    #[serde(default = "default_empty_object")]
+    pub tags: serde_json::Value,
     #[serde(default)]
     pub command: Vec<String>,
     #[serde(default)]
@@ -83,6 +105,25 @@ impl ComputeProvisionRequest {
             || self.node_id.as_deref().is_some_and(invalid_identifier)
             || self.node_kind.as_deref().is_some_and(invalid_identifier)
             || self.region.as_deref().is_some_and(invalid_identifier)
+            || self
+                .offering_id
+                .as_deref()
+                .is_some_and(invalid_short_identifier)
+            || self.image_id.as_deref().is_some_and(invalid_short_identifier)
+            || self
+                .availability_zone
+                .as_deref()
+                .is_some_and(invalid_short_identifier)
+            || !matches!(self.architecture.as_str(), "x86_64" | "arm64")
+            || !(0..=8).contains(&self.gpu_count)
+            || (self.gpu_count > 0)
+                && !self
+                    .gpu_type
+                    .as_deref()
+                    .is_some_and(|value| valid_short_text(value, 64))
+            || self.gpu_count == 0
+                && self.gpu_type.as_deref().is_some_and(|value| !valid_short_text(value, 64))
+            || !self.tags.is_object()
             || !matches!(
                 self.purpose.as_str(),
                 "sandbox" | "agent_runtime" | "webserver" | "custom"
@@ -171,4 +212,17 @@ fn invalid_identifier(value: &str) -> bool {
     value.trim().is_empty()
         || value.len() > 256
         || value.bytes().any(|byte| byte.is_ascii_control())
+}
+
+fn invalid_short_identifier(value: &str) -> bool {
+    value.trim().is_empty()
+        || value.len() > 128
+        || value.bytes().any(|byte| byte.is_ascii_control())
+}
+
+fn valid_short_text(value: &str, max_len: usize) -> bool {
+    let trimmed = value.trim();
+    !trimmed.is_empty()
+        && trimmed.len() <= max_len
+        && !trimmed.bytes().any(|byte| byte.is_ascii_control())
 }

@@ -17,6 +17,16 @@ pub struct ComputeNode {
     #[serde(default)]
     pub region: Option<String>,
     #[serde(default)]
+    pub availability_zone: Option<String>,
+    #[serde(default = "default_architecture")]
+    pub architecture: String,
+    #[serde(default)]
+    pub pool_id: Option<String>,
+    #[serde(default)]
+    pub gpu_count: i32,
+    #[serde(default)]
+    pub gpu_type: Option<String>,
+    #[serde(default)]
     pub assurance_capabilities: Vec<String>,
     #[serde(default)]
     pub capacity_vcpu: i32,
@@ -44,6 +54,34 @@ fn default_max_units() -> i32 {
     1
 }
 
+fn default_architecture() -> String {
+    "x86_64".to_owned()
+}
+
+fn default_cpu_family() -> String {
+    "standard".to_owned()
+}
+
+fn default_virtualization_type() -> String {
+    "container".to_owned()
+}
+
+fn default_provider_type() -> String {
+    "docker".to_owned()
+}
+
+fn default_node_kind() -> String {
+    "docker".to_owned()
+}
+
+fn default_os_type() -> String {
+    "linux".to_owned()
+}
+
+fn default_empty_object() -> serde_json::Value {
+    serde_json::Value::Object(serde_json::Map::new())
+}
+
 impl ComputeNode {
     pub fn is_scheduler_eligible(&self) -> bool {
         self.deleted_at.is_none() && self.status == "active"
@@ -64,12 +102,39 @@ pub struct ComputeOffering {
     pub disk_mb: i64,
     pub assurance_level: String,
     pub unit_basis: String,
+    #[serde(default = "default_cpu_family")]
+    pub family: String,
+    #[serde(default = "default_architecture")]
+    pub architecture: String,
+    #[serde(default = "default_virtualization_type")]
+    pub virtualization_type: String,
+    #[serde(default = "default_provider_type")]
+    pub provider_type: String,
+    #[serde(default = "default_node_kind")]
+    pub node_kind: String,
+    #[serde(default)]
+    pub gpu_count: i32,
+    #[serde(default)]
+    pub gpu_type: Option<String>,
+    #[serde(default)]
+    pub network_performance: Option<String>,
+    #[serde(default)]
+    pub elastic_scaling_supported: bool,
+    #[serde(default)]
+    pub serverless_supported: bool,
     pub status: String,
     pub version: i64,
     pub created_at: String,
     pub updated_at: String,
     #[serde(default)]
     pub deleted_at: Option<String>,
+}
+
+impl ComputeOffering {
+    #[must_use]
+    pub fn is_active(&self) -> bool {
+        self.deleted_at.is_none() && self.status == "active"
+    }
 }
 
 /// Tenant-wide or project-scoped aggregate resource limits.
@@ -86,6 +151,8 @@ pub struct ComputeResourceQuota {
     pub max_vcpu: i64,
     pub max_memory_mb: i64,
     pub max_disk_mb: i64,
+    #[serde(default)]
+    pub max_gpu_count: i64,
 }
 
 impl ComputeResourceQuota {
@@ -102,6 +169,7 @@ impl ComputeResourceQuota {
             && self.max_vcpu >= 0
             && self.max_memory_mb >= 0
             && self.max_disk_mb >= 0
+            && self.max_gpu_count >= 0
     }
 }
 
@@ -120,15 +188,41 @@ pub struct ComputeInstance {
     pub node_id: Option<String>,
     #[serde(default)]
     pub project_id: Option<String>,
+    #[serde(default)]
+    pub availability_zone: Option<String>,
+    #[serde(default = "default_architecture")]
+    pub architecture: String,
+    #[serde(default)]
+    pub image_id: Option<String>,
+    #[serde(default)]
+    pub provider_instance_id: Option<String>,
+    #[serde(default = "default_provider_type")]
+    pub provider_type: String,
     pub vcpu: i32,
     pub memory_mb: i64,
     pub disk_mb: i64,
+    #[serde(default)]
+    pub gpu_count: i32,
+    #[serde(default)]
+    pub gpu_type: Option<String>,
     pub assurance_level: String,
     pub state: String,
+    #[serde(default)]
+    pub state_reason: Option<String>,
+    #[serde(default)]
+    pub termination_protection: bool,
+    #[serde(default = "default_empty_object")]
+    pub tags: serde_json::Value,
     #[serde(default)]
     pub expires_at: Option<String>,
     #[serde(default)]
     pub renewed_until: Option<String>,
+    #[serde(default)]
+    pub launched_at: Option<String>,
+    #[serde(default)]
+    pub stopped_at: Option<String>,
+    #[serde(default)]
+    pub terminated_at: Option<String>,
     #[serde(default)]
     pub endpoints: Vec<serde_json::Value>,
     #[serde(default)]
@@ -145,8 +239,100 @@ pub struct ComputeInstance {
 }
 
 impl ComputeInstance {
+    #[must_use]
     pub fn is_active(&self) -> bool {
-        self.deleted_at.is_none() && self.state == "active"
+        self.deleted_at.is_none() && self.state == vocabulary::INSTANCE_STATE_RUNNING
+    }
+
+    #[must_use]
+    pub fn can_start(&self) -> bool {
+        self.deleted_at.is_none() && self.state == vocabulary::INSTANCE_STATE_STOPPED
+    }
+
+    #[must_use]
+    pub fn can_stop(&self) -> bool {
+        self.deleted_at.is_none() && self.state == vocabulary::INSTANCE_STATE_RUNNING
+    }
+
+    #[must_use]
+    pub fn can_reboot(&self) -> bool {
+        self.deleted_at.is_none() && self.state == vocabulary::INSTANCE_STATE_RUNNING
+    }
+
+    #[must_use]
+    pub fn can_terminate(&self) -> bool {
+        self.deleted_at.is_none()
+            && matches!(
+                self.state.as_str(),
+                vocabulary::INSTANCE_STATE_PENDING
+                    | vocabulary::INSTANCE_STATE_RUNNING
+                    | vocabulary::INSTANCE_STATE_STOPPING
+                    | vocabulary::INSTANCE_STATE_STOPPED
+                    | vocabulary::INSTANCE_STATE_FAILED
+            )
+    }
+}
+
+/// Tenant-scoped logical capacity boundary for one provider family/region/zone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComputeResourcePool {
+    pub tenant_id: String,
+    pub pool_id: String,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    pub pool_kind: String,
+    pub provider_type: String,
+    pub region: String,
+    #[serde(default)]
+    pub availability_zone: Option<String>,
+    pub status: String,
+    #[serde(default = "default_empty_object")]
+    pub metadata: serde_json::Value,
+    pub version: i64,
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(default)]
+    pub deleted_at: Option<String>,
+}
+
+impl ComputeResourcePool {
+    #[must_use]
+    pub fn is_active(&self) -> bool {
+        self.deleted_at.is_none() && self.status == "active"
+    }
+}
+
+/// Immutable provider image catalog entry (AWS AMI equivalent).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComputeImage {
+    pub tenant_id: String,
+    pub image_id: String,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    pub image_reference: String,
+    pub provider_type: String,
+    #[serde(default = "default_architecture")]
+    pub architecture: String,
+    #[serde(default = "default_os_type")]
+    pub os_type: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    pub status: String,
+    #[serde(default = "default_empty_object")]
+    pub metadata: serde_json::Value,
+    pub version: i64,
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(default)]
+    pub deleted_at: Option<String>,
+}
+
+impl ComputeImage {
+    #[must_use]
+    pub fn is_active(&self) -> bool {
+        self.deleted_at.is_none() && self.status == "active"
     }
 }
 
@@ -209,13 +395,22 @@ pub mod vocabulary {
     pub const NODE_STATUS_DRAINING: &str = "draining";
     pub const NODE_STATUS_DISABLED: &str = "disabled";
 
-    pub const INSTANCE_STATE_REQUESTED: &str = "requested";
-    pub const INSTANCE_STATE_PROVISIONING: &str = "provisioning";
-    pub const INSTANCE_STATE_ACTIVE: &str = "active";
-    pub const INSTANCE_STATE_SUSPENDED: &str = "suspended";
-    pub const INSTANCE_STATE_TERMINATING: &str = "terminating";
+    pub const INSTANCE_STATE_PENDING: &str = "pending";
+    pub const INSTANCE_STATE_RUNNING: &str = "running";
+    pub const INSTANCE_STATE_STOPPING: &str = "stopping";
+    pub const INSTANCE_STATE_STOPPED: &str = "stopped";
+    pub const INSTANCE_STATE_SHUTTING_DOWN: &str = "shutting_down";
     pub const INSTANCE_STATE_TERMINATED: &str = "terminated";
     pub const INSTANCE_STATE_FAILED: &str = "failed";
+
+    pub const ARCHITECTURE_X86_64: &str = "x86_64";
+    pub const ARCHITECTURE_ARM64: &str = "arm64";
+
+    pub const VIRTUALIZATION_CONTAINER: &str = "container";
+    pub const VIRTUALIZATION_MICRO_VM: &str = "micro_vm";
+    pub const VIRTUALIZATION_KVM: &str = "kvm";
+    pub const VIRTUALIZATION_BARE_METAL: &str = "bare_metal";
+    pub const VIRTUALIZATION_SERVERLESS: &str = "serverless";
 
     pub const ALLOCATION_STATE_REQUESTED: &str = "requested";
     pub const ALLOCATION_STATE_ALLOCATING: &str = "allocating";

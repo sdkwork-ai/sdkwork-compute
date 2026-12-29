@@ -4,11 +4,13 @@
 //! and compute_allocation tables per the baseline DDL.
 
 pub mod allocation;
+pub mod image;
 pub mod instance;
 pub mod node;
 pub mod port;
 pub mod provisioning;
 pub mod quota;
+pub mod resource_pool;
 pub mod runtime_operation;
 
 use sqlx::PgPool;

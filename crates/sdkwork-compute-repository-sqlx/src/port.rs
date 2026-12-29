@@ -7,18 +7,25 @@ use async_trait::async_trait;
 use sqlx::PgPool;
 use std::sync::Arc;
 
+use sdkwork_compute_service::cloud::{
+    CatalogFilter, InstanceOperationReservation, ListInstancesFilter,
+};
 use sdkwork_compute_service::model::{
-    ComputeAllocation, ComputeInstance, ComputeNode, ComputeOffering, ComputeResourceQuota,
+    ComputeAllocation, ComputeImage, ComputeInstance, ComputeNode, ComputeOffering,
+    ComputeResourcePool, ComputeResourceQuota,
 };
 use sdkwork_compute_service::{
     ComputeProvisionRequest, ComputeProvisionedResources, ComputeRepository, ComputeRepositoryError,
+    RuntimeOperationTask,
 };
 use sdkwork_database_id::IdGenerator;
 
 use crate::allocation;
+use crate::image;
 use crate::instance;
 use crate::node;
 use crate::provisioning;
+use crate::resource_pool;
 use crate::runtime_operation;
 
 /// PostgreSQL implementation of the compute repository port.
@@ -60,6 +67,11 @@ fn row_to_node(row: node::ComputeNodeRow) -> Result<ComputeNode, ComputeReposito
         node_kind: row.node_kind,
         dispatch_endpoint: row.dispatch_endpoint,
         region: row.region,
+        availability_zone: row.availability_zone,
+        architecture: row.architecture,
+        pool_id: row.pool_id,
+        gpu_count: row.gpu_count,
+        gpu_type: row.gpu_type,
         assurance_capabilities,
         capacity_vcpu: row.capacity_vcpu,
         capacity_memory_mb: row.capacity_memory_mb,
@@ -89,13 +101,26 @@ pub(crate) fn row_to_instance(
         offering_id: row.offering_id,
         node_id: row.node_id,
         project_id: row.project_id,
+        availability_zone: row.availability_zone,
+        architecture: row.architecture,
+        image_id: row.image_id,
+        provider_instance_id: row.provider_instance_id,
+        provider_type: row.provider_type,
         vcpu: row.vcpu,
         memory_mb: row.memory_mb,
         disk_mb: row.disk_mb,
+        gpu_count: row.gpu_count,
+        gpu_type: row.gpu_type,
         assurance_level: row.assurance_level,
         state: row.state,
+        state_reason: row.state_reason,
+        termination_protection: row.termination_protection,
+        tags: row.tags,
         expires_at: row.expires_at,
         renewed_until: row.renewed_until,
+        launched_at: row.launched_at,
+        stopped_at: row.stopped_at,
+        terminated_at: row.terminated_at,
         endpoints,
         metrics: row.metrics,
         workspace_ref: row.workspace_ref,
@@ -105,6 +130,71 @@ pub(crate) fn row_to_instance(
         updated_at: row.updated_at,
         deleted_at: row.deleted_at,
     })
+}
+
+fn row_to_offering(row: ComputeOfferingRow) -> ComputeOffering {
+    ComputeOffering {
+        tenant_id: row.tenant_id,
+        offering_id: row.offering_id,
+        display_name: row.display_name,
+        vcpu: row.vcpu,
+        memory_mb: row.memory_mb,
+        disk_mb: row.disk_mb,
+        assurance_level: row.assurance_level,
+        unit_basis: row.unit_basis,
+        family: row.family,
+        architecture: row.architecture,
+        virtualization_type: row.virtualization_type,
+        provider_type: row.provider_type,
+        node_kind: row.node_kind,
+        gpu_count: row.gpu_count,
+        gpu_type: row.gpu_type,
+        network_performance: row.network_performance,
+        elastic_scaling_supported: row.elastic_scaling_supported,
+        serverless_supported: row.serverless_supported,
+        status: row.status,
+        version: row.version,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+        deleted_at: row.deleted_at,
+    }
+}
+
+fn row_to_image(row: image::ComputeImageRow) -> ComputeImage {
+    ComputeImage {
+        tenant_id: row.tenant_id,
+        image_id: row.image_id,
+        display_name: row.display_name,
+        image_reference: row.image_reference,
+        provider_type: row.provider_type,
+        architecture: row.architecture,
+        os_type: row.os_type,
+        description: row.description,
+        status: row.status,
+        metadata: row.metadata,
+        version: row.version,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+        deleted_at: row.deleted_at,
+    }
+}
+
+fn row_to_pool(row: resource_pool::ComputeResourcePoolRow) -> ComputeResourcePool {
+    ComputeResourcePool {
+        tenant_id: row.tenant_id,
+        pool_id: row.pool_id,
+        display_name: row.display_name,
+        pool_kind: row.pool_kind,
+        provider_type: row.provider_type,
+        region: row.region,
+        availability_zone: row.availability_zone,
+        status: row.status,
+        metadata: row.metadata,
+        version: row.version,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+        deleted_at: row.deleted_at,
+    }
 }
 
 pub(crate) fn row_to_allocation(
@@ -175,6 +265,11 @@ impl ComputeRepository for PgComputeRepository {
             &node.node_kind,
             &node.dispatch_endpoint,
             node.region.as_deref(),
+            node.availability_zone.as_deref(),
+            &node.architecture,
+            node.pool_id.as_deref(),
+            node.gpu_count,
+            node.gpu_type.as_deref(),
             &assurance_capabilities,
             node.capacity_vcpu,
             node.capacity_memory_mb,
@@ -220,7 +315,7 @@ impl ComputeRepository for PgComputeRepository {
         offering: ComputeOffering,
     ) -> Result<(), ComputeRepositoryError> {
         sqlx::query(
-            "INSERT INTO compute_offering (tenant_id, compute_offering_id, display_name, vcpu, memory_mb, disk_mb, assurance_level, unit_basis, status, version, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0, now(), now()) ON CONFLICT (tenant_id, compute_offering_id) DO UPDATE SET display_name = EXCLUDED.display_name, vcpu = EXCLUDED.vcpu, memory_mb = EXCLUDED.memory_mb, disk_mb = EXCLUDED.disk_mb, assurance_level = EXCLUDED.assurance_level, unit_basis = EXCLUDED.unit_basis, status = EXCLUDED.status, version = compute_offering.version + 1, updated_at = now()",
+            "INSERT INTO compute_offering (tenant_id, compute_offering_id, display_name, vcpu, memory_mb, disk_mb, assurance_level, unit_basis, family, architecture, virtualization_type, provider_type, node_kind, gpu_count, gpu_type, network_performance, elastic_scaling_supported, serverless_supported, status, version, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, 0, now(), now()) ON CONFLICT (tenant_id, compute_offering_id) DO UPDATE SET display_name = EXCLUDED.display_name, vcpu = EXCLUDED.vcpu, memory_mb = EXCLUDED.memory_mb, disk_mb = EXCLUDED.disk_mb, assurance_level = EXCLUDED.assurance_level, unit_basis = EXCLUDED.unit_basis, family = EXCLUDED.family, architecture = EXCLUDED.architecture, virtualization_type = EXCLUDED.virtualization_type, provider_type = EXCLUDED.provider_type, node_kind = EXCLUDED.node_kind, gpu_count = EXCLUDED.gpu_count, gpu_type = EXCLUDED.gpu_type, network_performance = EXCLUDED.network_performance, elastic_scaling_supported = EXCLUDED.elastic_scaling_supported, serverless_supported = EXCLUDED.serverless_supported, status = EXCLUDED.status, version = compute_offering.version + 1, updated_at = now()",
         )
         .bind(&offering.tenant_id)
         .bind(&offering.offering_id)
@@ -230,6 +325,16 @@ impl ComputeRepository for PgComputeRepository {
         .bind(offering.disk_mb)
         .bind(&offering.assurance_level)
         .bind(&offering.unit_basis)
+        .bind(&offering.family)
+        .bind(&offering.architecture)
+        .bind(&offering.virtualization_type)
+        .bind(&offering.provider_type)
+        .bind(&offering.node_kind)
+        .bind(offering.gpu_count)
+        .bind(offering.gpu_type.as_deref())
+        .bind(offering.network_performance.as_deref())
+        .bind(offering.elastic_scaling_supported)
+        .bind(offering.serverless_supported)
         .bind(&offering.status)
         .execute(&*self.pool)
         .await
@@ -243,28 +348,46 @@ impl ComputeRepository for PgComputeRepository {
         offering_id: &str,
     ) -> Result<Option<ComputeOffering>, ComputeRepositoryError> {
         let row = sqlx::query_as::<_, ComputeOfferingRow>(
-            "SELECT tenant_id, compute_offering_id AS offering_id, display_name, vcpu, memory_mb, disk_mb, assurance_level, unit_basis, status, version, created_at::text AS created_at, updated_at::text AS updated_at, deleted_at::text AS deleted_at FROM compute_offering WHERE tenant_id = $1 AND compute_offering_id = $2 AND deleted_at IS NULL",
+            "SELECT tenant_id, compute_offering_id AS offering_id, display_name, vcpu, memory_mb, disk_mb, assurance_level, unit_basis, family, architecture, virtualization_type, provider_type, node_kind, gpu_count, gpu_type, network_performance, elastic_scaling_supported, serverless_supported, status, version, created_at::text AS created_at, updated_at::text AS updated_at, deleted_at::text AS deleted_at FROM compute_offering WHERE tenant_id = $1 AND compute_offering_id = $2 AND deleted_at IS NULL",
         )
         .bind(tenant_id)
         .bind(offering_id)
         .fetch_optional(&*self.pool)
         .await
         .map_err(|error| ComputeRepositoryError::operation_failed("get_offering", error))?;
-        Ok(row.map(|row| ComputeOffering {
-            tenant_id: row.tenant_id,
-            offering_id: row.offering_id,
-            display_name: row.display_name,
-            vcpu: row.vcpu,
-            memory_mb: row.memory_mb,
-            disk_mb: row.disk_mb,
-            assurance_level: row.assurance_level,
-            unit_basis: row.unit_basis,
-            status: row.status,
-            version: row.version,
-            created_at: row.created_at,
-            updated_at: row.updated_at,
-            deleted_at: row.deleted_at,
-        }))
+        Ok(row.map(row_to_offering))
+    }
+
+    async fn list_offerings(
+        &self,
+        tenant_id: &str,
+        filter: &CatalogFilter,
+    ) -> Result<(Vec<ComputeOffering>, i64), ComputeRepositoryError> {
+        let total: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)::BIGINT FROM compute_offering WHERE tenant_id = $1 AND deleted_at IS NULL AND ($2::text IS NULL OR status = $2) AND ($3::text IS NULL OR provider_type = $3) AND ($4::text IS NULL OR architecture = $4) AND ($5::text IS NULL OR virtualization_type = $5)",
+        )
+        .bind(tenant_id)
+        .bind(filter.status.as_deref())
+        .bind(filter.provider_type.as_deref())
+        .bind(filter.architecture.as_deref())
+        .bind(filter.virtualization_type.as_deref())
+        .fetch_one(&*self.pool)
+        .await
+        .map_err(|error| ComputeRepositoryError::operation_failed("count_offerings", error))?;
+        let rows = sqlx::query_as::<_, ComputeOfferingRow>(
+            "SELECT tenant_id, compute_offering_id AS offering_id, display_name, vcpu, memory_mb, disk_mb, assurance_level, unit_basis, family, architecture, virtualization_type, provider_type, node_kind, gpu_count, gpu_type, network_performance, elastic_scaling_supported, serverless_supported, status, version, created_at::text AS created_at, updated_at::text AS updated_at, deleted_at::text AS deleted_at FROM compute_offering WHERE tenant_id = $1 AND deleted_at IS NULL AND ($2::text IS NULL OR status = $2) AND ($3::text IS NULL OR provider_type = $3) AND ($4::text IS NULL OR architecture = $4) AND ($5::text IS NULL OR virtualization_type = $5) ORDER BY compute_offering_id LIMIT $6 OFFSET $7",
+        )
+        .bind(tenant_id)
+        .bind(filter.status.as_deref())
+        .bind(filter.provider_type.as_deref())
+        .bind(filter.architecture.as_deref())
+        .bind(filter.virtualization_type.as_deref())
+        .bind(filter.limit)
+        .bind(filter.offset)
+        .fetch_all(&*self.pool)
+        .await
+        .map_err(|error| ComputeRepositoryError::operation_failed("list_offerings", error))?;
+        Ok((rows.into_iter().map(row_to_offering).collect(), total))
     }
 
     async fn upsert_instance(
@@ -281,13 +404,26 @@ impl ComputeRepository for PgComputeRepository {
             instance.offering_id.as_deref(),
             instance.node_id.as_deref(),
             instance.project_id.as_deref(),
+            instance.availability_zone.as_deref(),
+            &instance.architecture,
+            instance.image_id.as_deref(),
+            instance.provider_instance_id.as_deref(),
+            &instance.provider_type,
             instance.vcpu,
             instance.memory_mb,
             instance.disk_mb,
+            instance.gpu_count,
+            instance.gpu_type.as_deref(),
             &instance.assurance_level,
             &instance.state,
+            instance.state_reason.as_deref(),
+            instance.termination_protection,
+            &instance.tags,
             instance.expires_at.as_deref(),
             instance.renewed_until.as_deref(),
+            instance.launched_at.as_deref(),
+            instance.stopped_at.as_deref(),
+            instance.terminated_at.as_deref(),
             &endpoints,
             &instance.metrics,
             instance.workspace_ref.as_deref(),
@@ -383,6 +519,222 @@ impl ComputeRepository for PgComputeRepository {
             .into_iter()
             .map(row_to_allocation)
             .collect::<Result<Vec<_>, _>>()
+    }
+
+    async fn upsert_image(&self, image: ComputeImage) -> Result<(), ComputeRepositoryError> {
+        crate::image::upsert(
+            &self.pool,
+            &image.tenant_id,
+            &image.image_id,
+            image.display_name.as_deref(),
+            &image.image_reference,
+            &image.provider_type,
+            &image.architecture,
+            &image.os_type,
+            image.description.as_deref(),
+            &image.status,
+            &image.metadata,
+        )
+        .await
+        .map_err(|error| ComputeRepositoryError::operation_failed("upsert_image", error))
+    }
+
+    async fn get_image(
+        &self,
+        tenant_id: &str,
+        image_id: &str,
+    ) -> Result<Option<ComputeImage>, ComputeRepositoryError> {
+        crate::image::get(&self.pool, tenant_id, image_id)
+            .await
+            .map_err(|error| ComputeRepositoryError::operation_failed("get_image", error))
+            .map(|row| row.map(row_to_image))
+    }
+
+    async fn list_images(
+        &self,
+        tenant_id: &str,
+        filter: &CatalogFilter,
+    ) -> Result<(Vec<ComputeImage>, i64), ComputeRepositoryError> {
+        let (rows, total) = crate::image::list(
+            &self.pool,
+            tenant_id,
+            filter.status.as_deref(),
+            filter.provider_type.as_deref(),
+            filter.architecture.as_deref(),
+            filter.limit,
+            filter.offset,
+        )
+        .await
+        .map_err(|error| ComputeRepositoryError::operation_failed("list_images", error))?;
+        Ok((rows.into_iter().map(row_to_image).collect(), total))
+    }
+
+    async fn upsert_resource_pool(
+        &self,
+        pool: ComputeResourcePool,
+    ) -> Result<(), ComputeRepositoryError> {
+        crate::resource_pool::upsert(
+            &self.pool,
+            &pool.tenant_id,
+            &pool.pool_id,
+            pool.display_name.as_deref(),
+            &pool.pool_kind,
+            &pool.provider_type,
+            &pool.region,
+            pool.availability_zone.as_deref(),
+            &pool.status,
+            &pool.metadata,
+        )
+        .await
+        .map_err(|error| ComputeRepositoryError::operation_failed("upsert_resource_pool", error))
+    }
+
+    async fn get_resource_pool(
+        &self,
+        tenant_id: &str,
+        pool_id: &str,
+    ) -> Result<Option<ComputeResourcePool>, ComputeRepositoryError> {
+        crate::resource_pool::get(&self.pool, tenant_id, pool_id)
+            .await
+            .map_err(|error| ComputeRepositoryError::operation_failed("get_resource_pool", error))
+            .map(|row| row.map(row_to_pool))
+    }
+
+    async fn list_resource_pools(
+        &self,
+        tenant_id: &str,
+        filter: &CatalogFilter,
+    ) -> Result<(Vec<ComputeResourcePool>, i64), ComputeRepositoryError> {
+        let (rows, total) = crate::resource_pool::list(
+            &self.pool,
+            tenant_id,
+            filter.status.as_deref(),
+            filter.provider_type.as_deref(),
+            filter.limit,
+            filter.offset,
+        )
+        .await
+        .map_err(|error| {
+            ComputeRepositoryError::operation_failed("list_resource_pools", error)
+        })?;
+        Ok((rows.into_iter().map(row_to_pool).collect(), total))
+    }
+
+    async fn list_instances(
+        &self,
+        tenant_id: &str,
+        filter: &ListInstancesFilter,
+    ) -> Result<(Vec<ComputeInstance>, i64), ComputeRepositoryError> {
+        let (rows, total) = instance::list_instances(
+            &self.pool,
+            tenant_id,
+            filter.owner.as_deref(),
+            filter.state.as_deref(),
+            filter.availability_zone.as_deref(),
+            filter.instance_type_id.as_deref(),
+            filter.limit,
+            filter.offset,
+        )
+        .await
+        .map_err(|error| ComputeRepositoryError::operation_failed("list_instances", error))?;
+        let items = rows
+            .into_iter()
+            .map(row_to_instance)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok((items, total))
+    }
+
+    async fn enqueue_instance_operation(
+        &self,
+        reservation: InstanceOperationReservation,
+    ) -> Result<(ComputeInstance, RuntimeOperationTask), ComputeRepositoryError> {
+        let id_generator = self.id_generator.as_deref().ok_or_else(|| {
+            ComputeRepositoryError::operation_failed(
+                "enqueue_instance_operation",
+                std::io::Error::other("approved ID provider is not configured"),
+            )
+        })?;
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .map_err(|error| ComputeRepositoryError::operation_failed("operation_begin", error))?;
+        let request = reservation.request.clone();
+        let existing = runtime_operation::find_by_identity_tx(
+            &mut transaction,
+            &reservation.tenant_id,
+            &request.context.operation_id,
+            &request.context.idempotency_key,
+        )
+        .await
+        .map_err(map_runtime_operation_error)?;
+        if let Some(existing) = existing {
+            if existing.request != request {
+                return Err(ComputeRepositoryError::IdempotencyConflict);
+            }
+            let instance_row = instance::lock_instance(
+                &mut transaction,
+                &reservation.tenant_id,
+                &reservation.instance_id,
+            )
+            .await
+            .map_err(|error| {
+                ComputeRepositoryError::operation_failed("operation_instance_read", error)
+            })?
+            .ok_or(ComputeRepositoryError::NotFound)?;
+            let instance = row_to_instance(instance_row)?;
+            transaction
+                .commit()
+                .await
+                .map_err(|error| ComputeRepositoryError::operation_failed("operation_commit", error))?;
+            return Ok((instance, existing));
+        }
+        let instance_row = instance::lock_instance(
+            &mut transaction,
+            &reservation.tenant_id,
+            &reservation.instance_id,
+        )
+        .await
+        .map_err(|error| {
+            ComputeRepositoryError::operation_failed("operation_instance_lock", error)
+        })?
+        .ok_or(ComputeRepositoryError::NotFound)?;
+        if instance_row.deleted_at.is_some()
+            || instance_row.version != reservation.expected_version
+            || instance_row.state != reservation.expected_state
+        {
+            return Err(ComputeRepositoryError::InvalidInstanceState);
+        }
+        let task = runtime_operation::insert_new_tx(&mut transaction, id_generator, &request)
+            .await
+            .map_err(map_runtime_operation_error)?;
+        instance::apply_lifecycle_state_in_tx(
+            &mut transaction,
+            &reservation.tenant_id,
+            &reservation.instance_id,
+            &reservation.next_state,
+            &reservation.state_reason,
+        )
+        .await
+        .map_err(|error| {
+            ComputeRepositoryError::operation_failed("operation_instance_update", error)
+        })?;
+        let updated_row = instance::lock_instance(
+            &mut transaction,
+            &reservation.tenant_id,
+            &reservation.instance_id,
+        )
+        .await
+        .map_err(|error| {
+            ComputeRepositoryError::operation_failed("operation_instance_read", error)
+        })?
+        .ok_or(ComputeRepositoryError::NotFound)?;
+        let instance = row_to_instance(updated_row)?;
+        transaction
+            .commit()
+            .await
+            .map_err(|error| ComputeRepositoryError::operation_failed("operation_commit", error))?;
+        Ok((instance, task))
     }
 
     async fn enqueue_runtime_operation(
@@ -532,6 +884,16 @@ struct ComputeOfferingRow {
     disk_mb: i64,
     assurance_level: String,
     unit_basis: String,
+    family: String,
+    architecture: String,
+    virtualization_type: String,
+    provider_type: String,
+    node_kind: String,
+    gpu_count: i32,
+    gpu_type: Option<String>,
+    network_performance: Option<String>,
+    elastic_scaling_supported: bool,
+    serverless_supported: bool,
     status: String,
     version: i64,
     created_at: String,

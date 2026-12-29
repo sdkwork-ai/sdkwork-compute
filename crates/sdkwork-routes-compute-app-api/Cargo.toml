@@ -1,0 +1,27 @@
+[package]
+name = "sdkwork-routes-compute-app-api"
+version = "0.1.0"
+edition = "2021"
+description = "Authenticated SDKWork Compute app-api cloud resource surface"
+
+[lib]
+name = "sdkwork_routes_compute_app_api"
+path = "src/lib.rs"
+
+[dependencies]
+axum = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+sdkwork-compute-service = { workspace = true }
+sdkwork-utils-rust = { workspace = true }
+sdkwork-web-core = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
+tower = "0.5"
+http-body-util = "0.1"
+async-trait = { workspace = true }
+
+[lints]
+workspace = true

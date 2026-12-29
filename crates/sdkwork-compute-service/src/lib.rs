@@ -4,6 +4,7 @@
 //! allocations. Consumers (agents, sandbox, webserver) hold only
 //! allocation/instance references.
 
+pub mod cloud;
 pub mod error;
 pub mod http;
 pub mod lifecycle_task;
@@ -20,7 +21,13 @@ pub use lifecycle_task::{
     RuntimeOperationWorkerResult, RuntimeWorkloadAuthorizationRequest,
 };
 pub use model::{
-    ComputeAllocation, ComputeInstance, ComputeNode, ComputeOffering, ComputeResourceQuota,
+    ComputeAllocation, ComputeImage, ComputeInstance, ComputeNode, ComputeOffering,
+    ComputeResourcePool, ComputeResourceQuota,
+};
+pub use cloud::{
+    CatalogFilter, DeterministicResourceIds, InstanceLifecycleAction, InstanceLifecycleRequest,
+    InstanceLifecycleResult, InstanceOperationReservation, ListInstancesFilter,
+    RunInstanceRequest, RunInstanceResult,
 };
 pub use provisioning::{ComputeProvisionRequest, ComputeProvisionedResources};
 pub use repository::{ComputeRepository, InMemoryComputeRepository};

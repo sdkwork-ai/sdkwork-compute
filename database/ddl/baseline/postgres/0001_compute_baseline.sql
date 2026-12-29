@@ -10,7 +10,82 @@
 -- ADR-20261004). Owner module: sdkwork-compute (runtime platform family;
 -- conventions mirror the sandbox module: TEXT composite keys, TEXT enum
 -- states with CHECK constraints, optimistic versions, tenant TEXT scope).
--- contract_version: 0.1.0
+-- contract_version: 0.3.0
+
+CREATE TABLE IF NOT EXISTS compute_resource_pool (
+    tenant_id TEXT NOT NULL,
+    pool_id TEXT NOT NULL,
+    display_name TEXT,
+    pool_kind TEXT NOT NULL,
+    provider_type TEXT NOT NULL,
+    region TEXT NOT NULL,
+    availability_zone TEXT,
+    status TEXT NOT NULL,
+    metadata JSONB NOT NULL DEFAULT '{}'::JSONB,
+    version BIGINT NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    deleted_at TIMESTAMPTZ,
+    CONSTRAINT pk_compute_resource_pool PRIMARY KEY (tenant_id, pool_id),
+    CONSTRAINT ck_compute_resource_pool_tenant CHECK (char_length(tenant_id) BETWEEN 1 AND 128),
+    CONSTRAINT ck_compute_resource_pool_id CHECK (char_length(pool_id) BETWEEN 1 AND 128),
+    CONSTRAINT ck_compute_resource_pool_kind CHECK (
+        pool_kind IN ('docker', 'micro_vm_pool', 'bare_metal', 'cloud_pool')
+    ),
+    CONSTRAINT ck_compute_resource_pool_provider CHECK (char_length(provider_type) BETWEEN 1 AND 64),
+    CONSTRAINT ck_compute_resource_pool_region CHECK (char_length(region) BETWEEN 1 AND 64),
+    CONSTRAINT ck_compute_resource_pool_zone CHECK (
+        availability_zone IS NULL OR char_length(availability_zone) BETWEEN 1 AND 64
+    ),
+    CONSTRAINT ck_compute_resource_pool_status CHECK (status IN ('active', 'draining', 'disabled')),
+    CONSTRAINT ck_compute_resource_pool_metadata CHECK (jsonb_typeof(metadata) = 'object'),
+    CONSTRAINT ck_compute_resource_pool_version CHECK (version >= 0)
+);
+
+COMMENT ON TABLE compute_resource_pool IS 'Compute resource pool: tenant-scoped placement and capacity boundary for one provider family and region/zone';
+COMMENT ON COLUMN compute_resource_pool.pool_kind IS 'Pool node technology: docker, micro_vm_pool, bare_metal, cloud_pool';
+COMMENT ON COLUMN compute_resource_pool.provider_type IS 'Runtime provider family bound to nodes in this pool';
+
+CREATE INDEX IF NOT EXISTS idx_compute_resource_pool_list
+    ON compute_resource_pool (tenant_id, status, pool_kind, pool_id)
+    WHERE deleted_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS compute_image (
+    tenant_id TEXT NOT NULL,
+    image_id TEXT NOT NULL,
+    display_name TEXT,
+    image_reference TEXT NOT NULL,
+    provider_type TEXT NOT NULL,
+    architecture TEXT NOT NULL,
+    os_type TEXT NOT NULL,
+    description TEXT,
+    status TEXT NOT NULL,
+    metadata JSONB NOT NULL DEFAULT '{}'::JSONB,
+    version BIGINT NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    deleted_at TIMESTAMPTZ,
+    CONSTRAINT pk_compute_image PRIMARY KEY (tenant_id, image_id),
+    CONSTRAINT ck_compute_image_tenant CHECK (char_length(tenant_id) BETWEEN 1 AND 128),
+    CONSTRAINT ck_compute_image_id CHECK (char_length(image_id) BETWEEN 1 AND 128),
+    CONSTRAINT ck_compute_image_reference CHECK (
+        char_length(image_reference) BETWEEN 1 AND 512
+        AND image_reference ~ '@sha256:[0-9a-f]{64}$'
+    ),
+    CONSTRAINT ck_compute_image_provider CHECK (char_length(provider_type) BETWEEN 1 AND 64),
+    CONSTRAINT ck_compute_image_architecture CHECK (architecture IN ('x86_64', 'arm64')),
+    CONSTRAINT ck_compute_image_os CHECK (os_type IN ('linux', 'windows', 'other')),
+    CONSTRAINT ck_compute_image_status CHECK (status IN ('active', 'deprecated', 'retired')),
+    CONSTRAINT ck_compute_image_metadata CHECK (jsonb_typeof(metadata) = 'object'),
+    CONSTRAINT ck_compute_image_version CHECK (version >= 0)
+);
+
+COMMENT ON TABLE compute_image IS 'Compute image catalog: immutable provider image references available to tenant launch plans';
+COMMENT ON COLUMN compute_image.image_reference IS 'Digest-pinned provider image reference ending in @sha256:<64 hex>';
+
+CREATE INDEX IF NOT EXISTS idx_compute_image_list
+    ON compute_image (tenant_id, status, provider_type, architecture, image_id)
+    WHERE deleted_at IS NULL;
 
 CREATE TABLE IF NOT EXISTS compute_node (
     tenant_id TEXT NOT NULL,
@@ -19,6 +94,11 @@ CREATE TABLE IF NOT EXISTS compute_node (
     node_kind TEXT NOT NULL,
     dispatch_endpoint TEXT NOT NULL,
     region TEXT,
+    availability_zone TEXT,
+    architecture TEXT NOT NULL DEFAULT 'x86_64',
+    pool_id TEXT,
+    gpu_count INTEGER NOT NULL DEFAULT 0,
+    gpu_type TEXT,
     assurance_capabilities JSONB NOT NULL DEFAULT '[]'::JSONB,
     capacity_vcpu INTEGER NOT NULL DEFAULT 0,
     capacity_memory_mb BIGINT NOT NULL DEFAULT 0,
@@ -53,7 +133,20 @@ CREATE TABLE IF NOT EXISTS compute_node (
     CONSTRAINT ck_compute_node_health_state CHECK (
         health_state IS NULL OR health_state IN ('healthy', 'degraded', 'unhealthy', 'unknown')
     ),
-    CONSTRAINT ck_compute_node_version CHECK (version >= 0)
+    CONSTRAINT ck_compute_node_pool CHECK (
+        pool_id IS NULL OR char_length(pool_id) BETWEEN 1 AND 128
+    ),
+    CONSTRAINT ck_compute_node_zone CHECK (
+        availability_zone IS NULL OR char_length(availability_zone) BETWEEN 1 AND 64
+    ),
+    CONSTRAINT ck_compute_node_architecture CHECK (architecture IN ('x86_64', 'arm64')),
+    CONSTRAINT ck_compute_node_gpu CHECK (
+        gpu_count BETWEEN 0 AND 8
+        AND (gpu_count = 0 OR (gpu_type IS NOT NULL AND char_length(gpu_type) BETWEEN 1 AND 64))
+    ),
+    CONSTRAINT ck_compute_node_version CHECK (version >= 0),
+    CONSTRAINT fk_compute_node_pool FOREIGN KEY (tenant_id, pool_id)
+        REFERENCES compute_resource_pool (tenant_id, pool_id)
 );
 
 COMMENT ON TABLE compute_node IS 'Compute node inventory: dispatch targets that rentable instances run on';
@@ -71,6 +164,14 @@ CREATE INDEX IF NOT EXISTS idx_compute_node_eligible
     ON compute_node (tenant_id, node_kind, status, max_units DESC, compute_node_id)
     WHERE deleted_at IS NULL;
 
+CREATE INDEX IF NOT EXISTS idx_compute_node_pool
+    ON compute_node (tenant_id, pool_id)
+    WHERE pool_id IS NOT NULL AND deleted_at IS NULL;
+
+CREATE INDEX IF NOT EXISTS idx_compute_node_placement
+    ON compute_node (tenant_id, node_kind, status, availability_zone, architecture, max_units DESC, compute_node_id)
+    WHERE deleted_at IS NULL;
+
 CREATE TABLE IF NOT EXISTS compute_offering (
     tenant_id TEXT NOT NULL,
     compute_offering_id TEXT NOT NULL,
@@ -80,6 +181,16 @@ CREATE TABLE IF NOT EXISTS compute_offering (
     disk_mb BIGINT NOT NULL,
     assurance_level TEXT NOT NULL,
     unit_basis TEXT NOT NULL,
+    family TEXT NOT NULL DEFAULT 'standard',
+    architecture TEXT NOT NULL DEFAULT 'x86_64',
+    virtualization_type TEXT NOT NULL DEFAULT 'container',
+    provider_type TEXT NOT NULL DEFAULT 'docker',
+    node_kind TEXT NOT NULL DEFAULT 'docker',
+    gpu_count INTEGER NOT NULL DEFAULT 0,
+    gpu_type TEXT,
+    network_performance TEXT,
+    elastic_scaling_supported BOOLEAN NOT NULL DEFAULT FALSE,
+    serverless_supported BOOLEAN NOT NULL DEFAULT FALSE,
     status TEXT NOT NULL,
     version BIGINT NOT NULL DEFAULT 0,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -94,7 +205,23 @@ CREATE TABLE IF NOT EXISTS compute_offering (
     CONSTRAINT ck_compute_offering_assurance_level CHECK (
         assurance_level IN ('host_user', 'container', 'user_space_kernel', 'micro_vm', 'dedicated_vm')
     ),
-    CONSTRAINT ck_compute_offering_unit_basis CHECK (unit_basis IN ('per_hour', 'per_day')),
+    CONSTRAINT ck_compute_offering_unit_basis CHECK (unit_basis IN ('per_second', 'per_hour', 'per_day', 'per_request')),
+    CONSTRAINT ck_compute_offering_family CHECK (char_length(family) BETWEEN 1 AND 64),
+    CONSTRAINT ck_compute_offering_architecture CHECK (architecture IN ('x86_64', 'arm64')),
+    CONSTRAINT ck_compute_offering_virtualization CHECK (
+        virtualization_type IN ('container', 'micro_vm', 'kvm', 'bare_metal', 'serverless')
+    ),
+    CONSTRAINT ck_compute_offering_provider CHECK (char_length(provider_type) BETWEEN 1 AND 64),
+    CONSTRAINT ck_compute_offering_node_kind CHECK (
+        node_kind IN ('docker', 'micro_vm_pool', 'bare_metal', 'cloud_pool')
+    ),
+    CONSTRAINT ck_compute_offering_gpu CHECK (
+        gpu_count BETWEEN 0 AND 8
+        AND (gpu_count = 0 OR (gpu_type IS NOT NULL AND char_length(gpu_type) BETWEEN 1 AND 64))
+    ),
+    CONSTRAINT ck_compute_offering_network CHECK (
+        network_performance IS NULL OR char_length(network_performance) BETWEEN 1 AND 64
+    ),
     CONSTRAINT ck_compute_offering_status CHECK (status IN ('active', 'retired')),
     CONSTRAINT ck_compute_offering_version CHECK (version >= 0)
 );
@@ -103,6 +230,10 @@ COMMENT ON TABLE compute_offering IS 'Rentable compute offering (SKU): resource 
 COMMENT ON COLUMN compute_offering.assurance_level IS 'Isolation assurance the offered units provide';
 COMMENT ON COLUMN compute_offering.unit_basis IS 'Metering basis for commercial billing hooks';
 
+CREATE INDEX IF NOT EXISTS idx_compute_offering_catalog
+    ON compute_offering (tenant_id, status, virtualization_type, architecture, compute_offering_id)
+    WHERE deleted_at IS NULL;
+
 CREATE TABLE IF NOT EXISTS compute_instance (
     tenant_id TEXT NOT NULL,
     compute_instance_id TEXT NOT NULL,
@@ -110,13 +241,27 @@ CREATE TABLE IF NOT EXISTS compute_instance (
     purpose TEXT NOT NULL,
     compute_offering_id TEXT,
     compute_node_id TEXT,
+    project_id TEXT,
+    availability_zone TEXT,
+    architecture TEXT NOT NULL DEFAULT 'x86_64',
+    image_id TEXT,
+    provider_instance_id TEXT,
+    provider_type TEXT NOT NULL DEFAULT 'docker',
     vcpu INTEGER NOT NULL,
     memory_mb BIGINT NOT NULL,
     disk_mb BIGINT NOT NULL,
+    gpu_count INTEGER NOT NULL DEFAULT 0,
+    gpu_type TEXT,
     assurance_level TEXT NOT NULL,
     state TEXT NOT NULL,
+    state_reason TEXT,
+    termination_protection BOOLEAN NOT NULL DEFAULT FALSE,
+    tags JSONB NOT NULL DEFAULT '{}'::JSONB,
     expires_at TIMESTAMPTZ,
     renewed_until TIMESTAMPTZ,
+    launched_at TIMESTAMPTZ,
+    stopped_at TIMESTAMPTZ,
+    terminated_at TIMESTAMPTZ,
     endpoints JSONB NOT NULL DEFAULT '[]'::JSONB,
     metrics JSONB NOT NULL DEFAULT '{}'::JSONB,
     workspace_ref TEXT,
@@ -138,15 +283,37 @@ CREATE TABLE IF NOT EXISTS compute_instance (
     CONSTRAINT ck_compute_instance_node CHECK (
         compute_node_id IS NULL OR char_length(compute_node_id) BETWEEN 1 AND 128
     ),
+    CONSTRAINT ck_compute_instance_project CHECK (
+        project_id IS NULL OR char_length(project_id) BETWEEN 1 AND 256
+    ),
+    CONSTRAINT ck_compute_instance_zone CHECK (
+        availability_zone IS NULL OR char_length(availability_zone) BETWEEN 1 AND 64
+    ),
+    CONSTRAINT ck_compute_instance_architecture CHECK (architecture IN ('x86_64', 'arm64')),
+    CONSTRAINT ck_compute_instance_image CHECK (
+        image_id IS NULL OR char_length(image_id) BETWEEN 1 AND 128
+    ),
+    CONSTRAINT ck_compute_instance_provider_id CHECK (
+        provider_instance_id IS NULL OR char_length(provider_instance_id) BETWEEN 1 AND 256
+    ),
+    CONSTRAINT ck_compute_instance_provider_type CHECK (char_length(provider_type) BETWEEN 1 AND 64),
     CONSTRAINT ck_compute_instance_vcpu CHECK (vcpu BETWEEN 1 AND 64),
     CONSTRAINT ck_compute_instance_memory_mb CHECK (memory_mb BETWEEN 256 AND 262144),
     CONSTRAINT ck_compute_instance_disk_mb CHECK (disk_mb BETWEEN 1024 AND 1048576),
+    CONSTRAINT ck_compute_instance_gpu CHECK (
+        gpu_count BETWEEN 0 AND 8
+        AND (gpu_count = 0 OR (gpu_type IS NOT NULL AND char_length(gpu_type) BETWEEN 1 AND 64))
+    ),
     CONSTRAINT ck_compute_instance_assurance_level CHECK (
         assurance_level IN ('host_user', 'container', 'user_space_kernel', 'micro_vm', 'dedicated_vm')
     ),
     CONSTRAINT ck_compute_instance_state CHECK (
-        state IN ('requested', 'provisioning', 'active', 'suspended', 'terminating', 'terminated', 'failed')
+        state IN ('pending', 'running', 'stopping', 'stopped', 'shutting_down', 'terminated', 'failed')
     ),
+    CONSTRAINT ck_compute_instance_state_reason CHECK (
+        state_reason IS NULL OR char_length(state_reason) BETWEEN 1 AND 256
+    ),
+    CONSTRAINT ck_compute_instance_tags CHECK (jsonb_typeof(tags) = 'object'),
     CONSTRAINT ck_compute_instance_workspace_ref CHECK (
         workspace_ref IS NULL OR char_length(workspace_ref) BETWEEN 1 AND 128
     ),
@@ -157,7 +324,7 @@ COMMENT ON TABLE compute_instance IS 'Rented compute instance: one leased unit o
 COMMENT ON COLUMN compute_instance.owned_by IS 'Subject that rents the instance';
 COMMENT ON COLUMN compute_instance.purpose IS 'Product purpose of the rented unit';
 COMMENT ON COLUMN compute_instance.compute_node_id IS 'Allocated node once provisioning resolves';
-COMMENT ON COLUMN compute_instance.state IS 'Instance lifecycle: requested, provisioning, active, suspended, terminating, terminated, failed';
+COMMENT ON COLUMN compute_instance.state IS 'Instance lifecycle: pending, running, stopping, stopped, shutting_down, terminated, failed';
 COMMENT ON COLUMN compute_instance.expires_at IS 'Rental expiry; renewed_until tracks the paid-through instant';
 COMMENT ON COLUMN compute_instance.workspace_ref IS 'Opaque consumer-side workspace reference (e.g. sandbox workspace id)';
 
@@ -175,6 +342,18 @@ CREATE INDEX IF NOT EXISTS idx_compute_instance_owner
 CREATE INDEX IF NOT EXISTS idx_compute_instance_node
     ON compute_instance (tenant_id, compute_node_id, state)
     WHERE deleted_at IS NULL AND compute_node_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_compute_instance_project_quota
+    ON compute_instance (tenant_id, project_id, state)
+    WHERE deleted_at IS NULL AND project_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_compute_instance_zone_state
+    ON compute_instance (tenant_id, availability_zone, state, compute_instance_id)
+    WHERE deleted_at IS NULL;
+
+CREATE INDEX IF NOT EXISTS idx_compute_instance_image
+    ON compute_instance (tenant_id, image_id)
+    WHERE image_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS compute_allocation (
     tenant_id TEXT NOT NULL,
@@ -363,23 +542,6 @@ COMMENT ON COLUMN compute_runtime_operation_task.lease_generation IS 'Monotonic 
 -- recovery_command: Resolve the lock or timeout cause and rerun the canonical Compute database migrate command
 -- contract_version: 0.2.0
 
-ALTER TABLE compute_instance
-    ADD COLUMN project_id TEXT;
-
-ALTER TABLE compute_instance
-    ADD CONSTRAINT ck_compute_instance_project CHECK (
-        project_id IS NULL OR char_length(project_id) BETWEEN 1 AND 256
-    );
-
-UPDATE compute_instance
-SET project_id = workspace_ref
-WHERE project_id IS NULL
-    AND workspace_ref IS NOT NULL;
-
-CREATE INDEX idx_compute_instance_project_quota
-    ON compute_instance (tenant_id, project_id, state)
-    WHERE deleted_at IS NULL AND project_id IS NOT NULL;
-
 CREATE TABLE compute_resource_quota (
     tenant_id TEXT NOT NULL,
     scope_type TEXT NOT NULL,
@@ -388,6 +550,7 @@ CREATE TABLE compute_resource_quota (
     max_vcpu BIGINT NOT NULL,
     max_memory_mb BIGINT NOT NULL,
     max_disk_mb BIGINT NOT NULL,
+    max_gpu_count BIGINT NOT NULL DEFAULT 0,
     version BIGINT NOT NULL DEFAULT 0,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -399,7 +562,7 @@ CREATE TABLE compute_resource_quota (
         AND (scope_type <> 'tenant' OR scope_id = tenant_id)
     ),
     CONSTRAINT ck_compute_resource_quota_limits CHECK (
-        max_instances >= 0 AND max_vcpu >= 0 AND max_memory_mb >= 0 AND max_disk_mb >= 0
+        max_instances >= 0 AND max_vcpu >= 0 AND max_memory_mb >= 0 AND max_disk_mb >= 0 AND max_gpu_count >= 0
     ),
     CONSTRAINT ck_compute_resource_quota_version CHECK (version >= 0)
 );
@@ -407,6 +570,7 @@ CREATE TABLE compute_resource_quota (
 COMMENT ON TABLE compute_resource_quota IS 'Compute-owned tenant-wide or project-scoped concurrent resource allocation limits';
 COMMENT ON COLUMN compute_resource_quota.max_memory_mb IS 'Maximum concurrently reserved memory in mebibytes';
 COMMENT ON COLUMN compute_resource_quota.max_disk_mb IS 'Maximum concurrently reserved disk in mebibytes';
+COMMENT ON COLUMN compute_resource_quota.max_gpu_count IS 'Maximum concurrently reserved accelerator count';
 
 -- Reference/FK and tenant-scope supporting indexes (DATABASE_SPEC.md section 10.1,
 -- DB180; baseline parity with 20261130_compute_reference_indexes).

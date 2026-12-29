@@ -20,6 +20,21 @@ pub enum ComputeRepositoryError {
     /// A resource quota policy has an invalid scope or limit.
     #[error("compute resource quota is invalid")]
     InvalidResourceQuota,
+    /// A tenant-scoped resource could not be resolved.
+    #[error("compute resource was not found")]
+    NotFound,
+    /// A lifecycle action is not valid for the resource's current state.
+    #[error("compute resource lifecycle transition is not allowed")]
+    InvalidInstanceState,
+    /// A tenant-scoped resource pool definition or selected pool is invalid.
+    #[error("compute resource pool is invalid")]
+    InvalidResourcePool,
+    /// A tenant-scoped compute image definition is invalid.
+    #[error("compute image is invalid")]
+    InvalidImage,
+    /// A catalog entry cannot satisfy the requested launch shape.
+    #[error("compute catalog entry is not usable for this launch")]
+    CatalogUnavailable,
     /// Existing Compute records cannot be reconciled with the request.
     #[error("compute provisioning conflicts with existing records")]
     ProvisioningConflict,

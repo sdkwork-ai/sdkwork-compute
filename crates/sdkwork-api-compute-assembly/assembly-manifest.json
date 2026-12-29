@@ -7,12 +7,23 @@
   "crateDir": "crates/sdkwork-api-compute-assembly",
   "routeCrates": [
     {
+      "packageName": "sdkwork-routes-compute-app-api",
+      "memberDir": "crates/sdkwork-routes-compute-app-api",
+      "libName": "sdkwork_routes_compute_app_api",
+      "surface": "app-api",
+      "pathPrefix": null,
+      "mountOrder": 0,
+      "componentRef": "crates/sdkwork-routes-compute-app-api/specs/component.spec.json",
+      "routeManifestRef": "crates/sdkwork-routes-compute-app-api/src/http_route_manifest.rs#app_route_manifest",
+      "sourceRef": "crates/sdkwork-routes-compute-app-api/Cargo.toml"
+    },
+    {
       "packageName": "sdkwork-routes-compute-internal-api",
       "memberDir": "crates/sdkwork-routes-compute-internal-api",
       "libName": "sdkwork_routes_compute_internal_api",
       "surface": "internal-api",
       "pathPrefix": null,
-      "mountOrder": 0,
+      "mountOrder": 1,
       "componentRef": "crates/sdkwork-routes-compute-internal-api/specs/component.spec.json",
       "routeManifestRef": "crates/sdkwork-routes-compute-internal-api/src/lib.rs#gateway_route_manifest",
       "sourceRef": "crates/sdkwork-routes-compute-internal-api/Cargo.toml"
